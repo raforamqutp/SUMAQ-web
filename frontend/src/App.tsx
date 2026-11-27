@@ -40,6 +40,7 @@ const AdminReportsPage = lazy(() => import('./pages/admin/AdminReportsPage').the
 const AdminCashRegisterPage = lazy(() => import('./pages/admin/AdminCashRegisterPage').then(m => ({ default: m.AdminCashRegisterPage })));
 const TIPortalPage = lazy(() => import('./pages/ti/TIPortalPage').then(m => ({ default: m.TIPortalPage })));
 import { SupportWidget } from './components/SupportWidget';
+import { NetworkStatusBanner } from './components/NetworkStatusBanner';
 
 // Fallback de carga para Suspense
 const PageLoader: React.FC = () => (
@@ -62,6 +63,7 @@ export const App: React.FC = () => {
     <Router>
       <ToastProvider>
         <AuthProvider>
+          <NetworkStatusBanner />
           <Suspense fallback={<PageLoader />}>
             <Routes>
             {/* Public Flow */}

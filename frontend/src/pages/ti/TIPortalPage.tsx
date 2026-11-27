@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { TicketStore } from '../../services/ticketStore';
+import { OfflineQueue } from '../../services/offlineQueue';
 import {
   Ticket,
   TicketPriority,
@@ -17,7 +18,8 @@ import {
   IncidenciaPendiente,
   KdbArticle,
   MonitoringEvent,
-  MonitoringHealthResponse
+  MonitoringHealthResponse,
+  ContinuityOverviewResponse
 } from '../../types/tickets';
 import {
   Terminal,
@@ -62,7 +64,10 @@ import {
   ChevronUp,
   Plus,
   Edit3,
-  Trash2
+  Trash2,
+  HardDrive,
+  RefreshCw,
+  WifiOff
 } from 'lucide-react';
 
 export const TIPortalPage: React.FC = () => {
@@ -70,8 +75,75 @@ export const TIPortalPage: React.FC = () => {
   const { user, logout } = useAuth();
   const [tickets, setTickets] = useState<Ticket[]>([]);
 
-  // Vista Activa: Dashboard & Analítica | Monitoreo & Eventos | Control de Cambios (CAB) | Mesa de Ayuda (Service Desk)
-  const [activeViewMode, setActiveViewMode] = useState<'DASHBOARD_PROBLEMAS' | 'MONITOREO_EVENTOS' | 'CONTROL_CAMBIOS' | 'SERVICE_DESK'>('DASHBOARD_PROBLEMAS');
+  // Vista Activa: Dashboard & Analítica | Monitoreo & Eventos | Continuidad & DRP | Control de Cambios (CAB) | Mesa de Ayuda (Service Desk)
+  const [activeViewMode, setActiveViewMode] = useState<'DASHBOARD_PROBLEMAS' | 'MONITOREO_EVENTOS' | 'CONTINUIDAD_DRP' | 'CONTROL_CAMBIOS' | 'SERVICE_DESK'>('DASHBOARD_PROBLEMAS');
+
+  // Estados de Continuidad del Servicio, DRP y Respaldos 3-2-1
+  const [continuityData, setContinuityData] = useState<ContinuityOverviewResponse | null>(null);
+  const [isLoadingContinuity, setIsLoadingContinuity] = useState<boolean>(false);
+  const [isRunningBackup, setIsRunningBackup] = useState<boolean>(false);
+  const [continuityMessage, setContinuityMessage] = useState<string | null>(null);
+  const [offlineQueueCount, setOfflineQueueCount] = useState<number>(() => OfflineQueue.getQueue().length);
+
+  const fetchContinuity = async () => {
+    setIsLoadingContinuity(true);
+    try {
+      const ov = await TicketStore.getContinuityOverview();
+      if (ov) setContinuityData(ov);
+    } finally {
+      setIsLoadingContinuity(false);
+    }
+  };
+
+  useEffect(() => {
+    const syncQueueLen = () => setOfflineQueueCount(OfflineQueue.getQueue().length);
+    window.addEventListener('sumaq_offline_queue_updated', syncQueueLen);
+    return () => window.removeEventListener('sumaq_offline_queue_updated', syncQueueLen);
+  }, []);
+
+  const handleRunBackup321 = async (tipo: 'COMPLETO' | 'INCREMENTAL') => {
+    setIsRunningBackup(true);
+    setContinuityMessage(null);
+    try {
+      const res = await TicketStore.runContinuityBackup(tipo);
+      if (res?.success) {
+        setContinuityMessage(`Respaldo 3-2-1 (${res.respaldo.codigo}) generado y cifrado. SHA-256: ${res.respaldo.checksum_sha256.substring(0, 16)}...`);
+        await fetchContinuity();
+      }
+    } finally {
+      setIsRunningBackup(false);
+    }
+  };
+
+  const handleVerifyRestore = async (backupId?: number) => {
+    setIsRunningBackup(true);
+    setContinuityMessage(null);
+    try {
+      const res = await TicketStore.verifyContinuityRestore(backupId);
+      if (res?.success) {
+        setContinuityMessage(`Validación SHA-256 y Dry-Run Restore exitosos sobre ${res.codigo}: ${res.registros_validados} registros verificados en ${res.tiempo_seg}s.`);
+      } else {
+        setContinuityMessage(`Error verificando respaldo: ${res?.error || 'Revisión requerida'}`);
+      }
+      await fetchContinuity();
+    } finally {
+      setIsRunningBackup(false);
+    }
+  };
+
+  const handleSimulateDrill = async (escenario: string) => {
+    setIsRunningBackup(true);
+    setContinuityMessage(null);
+    try {
+      const res = await TicketStore.simulateDrpDrill(escenario, user?.nombre_completo || 'Guardia TI SUMAQ');
+      if (res?.drill) {
+        setContinuityMessage(`Simulacro ${res.drill.codigo} (${res.drill.escenarioDisplay}) completado en ${res.drill.tiempo_recuperacion_seg}s.`);
+      }
+      await Promise.all([fetchContinuity(), fetchMonitoring()]);
+    } finally {
+      setIsRunningBackup(false);
+    }
+  };
 
   // Filtros Generales
   const [selectedType, setSelectedType] = useState<string>('TODOS');
@@ -1165,6 +1237,28 @@ export const TIPortalPage: React.FC = () => {
                   : 'bg-amber-100 text-amber-900'
               }`}>
                 {monitoringHealth?.resumen_eventos?.total ?? monitoringEvents.length} Eventos
+              </span>
+            </button>
+
+            <button
+              onClick={() => {
+                setActiveViewMode('CONTINUIDAD_DRP');
+                fetchContinuity();
+              }}
+              className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                activeViewMode === 'CONTINUIDAD_DRP'
+                  ? 'bg-[#1A1615] text-white shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900 hover:bg-stone-200/50'
+              }`}
+            >
+              <HardDrive className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+              <span>Continuidad & DRP</span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+                activeViewMode === 'CONTINUIDAD_DRP'
+                  ? 'bg-teal-600 text-white'
+                  : 'bg-teal-100 text-teal-900'
+              }`}>
+                HA · 3-2-1
               </span>
             </button>
 
@@ -3057,6 +3151,359 @@ export const TIPortalPage: React.FC = () => {
                         );
                       })
                     )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* VISTA: CONTINUIDAD DEL SERVICIO, ALTA DISPONIBILIDAD, DRP & RESPALDOS 3-2-1 */}
+        {/* ========================================================================= */}
+        {activeViewMode === 'CONTINUIDAD_DRP' && (
+          <div className="space-y-6 animate-fadeIn">
+            <div className="p-6 rounded-2xl bg-gradient-to-r from-[#1A1615] via-[#26201E] to-[#1E3A3A] text-white border border-[#384A4A] shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+              <div className="space-y-1.5 max-w-3xl">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-teal-500/20 text-teal-300 border border-teal-500/30 text-xs font-bold">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>ISO 22301 · ITSCM & DRP</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold">
+                    <Database className="w-3.5 h-3.5" />
+                    <span>Regla 3-2-1 & Alta Disponibilidad</span>
+                  </span>
+                </div>
+                <h2 className="text-lg font-serif font-bold tracking-wide">
+                  Centro de Continuidad de Servicios, Alta Disponibilidad (HA) y Recuperación ante Desastres
+                </h2>
+                <p className="text-xs text-[#D5E3E3] leading-relaxed">
+                  Control en tiempo real del clúster MySQL Master/Slave con failover automático de lectura, respaldos cifrados 3-2-1 con verificación SHA-256, cola offline anti-duplicados para terminales desconectadas y simulador de contingencias DRP.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  onClick={() => handleRunBackup321('COMPLETO')}
+                  disabled={isRunningBackup}
+                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold transition-all shadow flex items-center gap-2 cursor-pointer"
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span>{isRunningBackup ? 'Procesando...' : 'Generar Respaldo 3-2-1'}</span>
+                </button>
+                <button
+                  onClick={() => handleVerifyRestore()}
+                  disabled={isRunningBackup}
+                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/20 transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRunningBackup ? 'animate-spin' : ''}`} />
+                  <span>Verificar SHA-256 & Restore</span>
+                </button>
+              </div>
+            </div>
+
+            {continuityMessage && (
+              <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-300 text-teal-950 text-xs font-bold flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span>{continuityMessage}</span>
+                </div>
+                <button onClick={() => setContinuityMessage(null)} className="text-teal-700 hover:text-teal-950 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* KPIs Ejecutivos de Continuidad (RTO / RPO / 3-2-1 / Offline) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs">
+                <span className="text-[11px] font-bold text-stone-500 uppercase">Disponibilidad Objetivo</span>
+                <div className="text-2xl font-serif font-bold text-emerald-700 mt-1">
+                  {continuityData?.disponibilidad_objetivo || '99.95%'}
+                </div>
+                <p className="text-[11px] text-stone-500 mt-0.5">Arquitectura Master/Slave + Azure</p>
+              </div>
+              <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs">
+                <span className="text-[11px] font-bold text-stone-500 uppercase">RTO Máximo</span>
+                <div className="text-2xl font-serif font-bold text-stone-900 mt-1">
+                  &le; {continuityData?.rto_max_minutos ?? 60} min
+                </div>
+                <p className="text-[11px] text-stone-500 mt-0.5">Tiempo objetivo de recuperación</p>
+              </div>
+              <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs">
+                <span className="text-[11px] font-bold text-stone-500 uppercase">RPO Objetivo / Actual</span>
+                <div className="text-2xl font-serif font-bold text-teal-700 mt-1">
+                  {continuityData?.rpo_actual_minutos !== null && continuityData?.rpo_actual_minutos !== undefined
+                    ? `${continuityData.rpo_actual_minutos} min`
+                    : `${continuityData?.rpo_objetivo_minutos ?? 15} min`}
+                </div>
+                <p className="text-[11px] text-stone-500 mt-0.5">Meta RPO: &le; {continuityData?.rpo_objetivo_minutos ?? 15} min</p>
+              </div>
+              <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs">
+                <span className="text-[11px] font-bold text-stone-500 uppercase">Cola Offline Terminal</span>
+                <div className="text-2xl font-serif font-bold text-blue-700 mt-1 flex items-center gap-2">
+                  <span>{offlineQueueCount}</span>
+                  <span className="text-xs font-sans font-semibold text-stone-500">en espera</span>
+                </div>
+                <p className="text-[11px] text-stone-500 mt-0.5">Protección X-Idempotency-Key</p>
+              </div>
+            </div>
+
+            {/* Clúster HA en Vivo */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
+                    <Database className="w-4 h-4 text-blue-600" />
+                    {continuityData?.cluster_ha.master.nombre || 'MySQL Master (3308)'}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${continuityData?.cluster_ha.master.online !== false ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                    {continuityData?.cluster_ha.master.online !== false ? 'ONLINE' : 'CAÍDO'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-600">{continuityData?.cluster_ha.master.rol || 'PRIMARY (Lectura / Escritura)'}</p>
+                <p className="text-xs font-mono font-bold text-stone-900">Latencia: {continuityData?.cluster_ha.master.latencia_ms ?? 1.2} ms</p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
+                    <Server className="w-4 h-4 text-teal-600" />
+                    {continuityData?.cluster_ha.replica.nombre || 'MySQL Slave / Réplica (3309)'}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${continuityData?.cluster_ha.replica.online !== false ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                    {continuityData?.cluster_ha.replica.rol || 'REPLICA HOT-STANDBY'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-600">
+                  IO: <strong>{continuityData?.cluster_ha.replica.io_running || 'Yes'}</strong> · SQL: <strong>{continuityData?.cluster_ha.replica.sql_running || 'Yes'}</strong> · Lag: <strong>{continuityData?.cluster_ha.replica.seconds_behind_master ?? 0}s</strong>
+                </p>
+                <p className="text-xs font-mono font-bold text-stone-900">Latencia: {continuityData?.cluster_ha.replica.latencia_ms ?? 1.5} ms</p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
+                    <Zap className="w-4 h-4 text-purple-600" />
+                    Router HA & Redis AOF
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                    {continuityData?.cluster_ha.router_ha.failover_conmutado ? 'FAILOVER ACTIVO' : 'LISTO'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-600">{continuityData?.cluster_ha.router_ha.politica || 'Lecturas conmutan automáticamente a Réplica 3309 si cae Master 3308'}</p>
+                <p className="text-xs font-mono font-bold text-stone-900">Redis: {continuityData?.cluster_ha.redis.latencia_ms ?? 0.5} ms ({continuityData?.cluster_ha.redis.persistencia || 'AOF'})</p>
+              </div>
+            </div>
+
+            {/* Fase 1 & 3: Servicios Críticos + RTO / RPO */}
+            <div className="bg-white rounded-2xl border border-[#E6DFD5] shadow-xs overflow-hidden">
+              <div className="p-4 border-b border-stone-100 flex items-center justify-between">
+                <h3 className="text-sm font-bold text-stone-900">Servicios Críticos, Indicadores RTO / RPO y Estrategia HA</h3>
+                {isLoadingContinuity && <span className="text-xs text-stone-400">Actualizando...</span>}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#FAF8F5] text-stone-600 font-bold text-[11px] border-b border-[#E6DFD5]">
+                    <tr>
+                      <th className="py-2.5 px-4">Servicio Crítico</th>
+                      <th className="py-2.5 px-3">Criticidad</th>
+                      <th className="py-2.5 px-3">RTO</th>
+                      <th className="py-2.5 px-3">RPO</th>
+                      <th className="py-2.5 px-3">Estado</th>
+                      <th className="py-2.5 px-4">Estrategia Técnica Implementada</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {(continuityData?.servicios_criticos || []).map((srv) => (
+                      <tr key={srv.id} className="hover:bg-stone-50/70">
+                        <td className="py-2.5 px-4 font-bold text-stone-900">{srv.servicio}</td>
+                        <td className="py-2.5 px-3">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${srv.criticidad === 'Crítica' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>
+                            {srv.criticidad}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-semibold text-stone-800">{srv.rto}</td>
+                        <td className="py-2.5 px-3 font-mono font-semibold text-teal-800">{srv.rpo}</td>
+                        <td className="py-2.5 px-3">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">{srv.estado}</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-stone-600">{srv.estrategia}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Fase 5: Respaldos Regla 3-2-1 */}
+            <div className="bg-white rounded-2xl border border-[#E6DFD5] shadow-xs overflow-hidden">
+              <div className="p-4 border-b border-stone-100 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900">Plan de Respaldos Regla 3-2-1 (Cifrado + SHA-256)</h3>
+                  <p className="text-[11px] text-stone-500">3 copias (Primaria local, Espejo secundario y Off-site) validadas por checksum SHA-256 y Dry-Run Restore.</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleRunBackup321('INCREMENTAL')}
+                    disabled={isRunningBackup}
+                    className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    + Backup Incremental
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#FAF8F5] text-stone-600 font-bold text-[11px] border-b border-[#E6DFD5]">
+                    <tr>
+                      <th className="py-2.5 px-4">Código</th>
+                      <th className="py-2.5 px-3">Tipo</th>
+                      <th className="py-2.5 px-3">Tamaño</th>
+                      <th className="py-2.5 px-3">Copias 3-2-1</th>
+                      <th className="py-2.5 px-3">SHA-256</th>
+                      <th className="py-2.5 px-3">Estado</th>
+                      <th className="py-2.5 px-4 text-right">Validar</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {(continuityData?.respaldos || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-8 text-center text-stone-400">
+                          Aún no hay respaldos ejecutados en esta sesión. Presione "Generar Respaldo 3-2-1" para crear el primero.
+                        </td>
+                      </tr>
+                    ) : (
+                      (continuityData?.respaldos || []).map((b) => (
+                        <tr key={b.id} className="hover:bg-stone-50/70">
+                          <td className="py-2.5 px-4 font-mono font-bold text-stone-900">{b.codigo}</td>
+                          <td className="py-2.5 px-3">{b.tipo}</td>
+                          <td className="py-2.5 px-3 font-mono">{b.tamano_kb} KB</td>
+                          <td className="py-2.5 px-3">
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                              {b.copia_local && b.copia_medio_secundario && b.copia_externa_offsite ? '3/3 Copias OK' : 'Parcial'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[10px] text-stone-500">{b.checksum_sha256.substring(0, 14)}...</td>
+                          <td className="py-2.5 px-3">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${b.estado === 'RESTAURADO_OK' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>
+                              {b.estado}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              onClick={() => handleVerifyRestore(b.id)}
+                              disabled={isRunningBackup}
+                              className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Probar Restore
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Simulador de Contingencias & Runbook DRP (8 pasos + Matriz Evento/Acción) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-6 p-5 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-4">
+                <h3 className="text-sm font-bold text-stone-900">Simulador Controlado de Contingencias (Pruebas DRP)</h3>
+                <p className="text-xs text-stone-600">
+                  Ejecute una validación controlada para comprobar la respuesta del sistema ante cortes de energía, caída de red o falla del nodo Master:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <button
+                    onClick={() => handleSimulateDrill('CAIDA_RED')}
+                    disabled={isRunningBackup}
+                    className="p-3 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-900 font-bold text-left cursor-pointer flex items-center gap-2"
+                  >
+                    <WifiOff className="w-4 h-4 text-blue-700 shrink-0" />
+                    <span>Probar Corte de Internet / Cola Offline</span>
+                  </button>
+                  <button
+                    onClick={() => handleSimulateDrill('FALLA_MASTER_BD')}
+                    disabled={isRunningBackup}
+                    className="p-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-bold text-left cursor-pointer flex items-center gap-2"
+                  >
+                    <Database className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>Probar Falla Master BD / Failover</span>
+                  </button>
+                  <button
+                    onClick={() => handleSimulateDrill('CORTE_ENERGIA')}
+                    disabled={isRunningBackup}
+                    className="p-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 font-bold text-left cursor-pointer flex items-center gap-2"
+                  >
+                    <Zap className="w-4 h-4 text-rose-700 shrink-0" />
+                    <span>Probar Corte Eléctrico / Sitio Alterno</span>
+                  </button>
+                  <button
+                    onClick={() => handleSimulateDrill('RESTAURACION_BACKUP')}
+                    disabled={isRunningBackup}
+                    className="p-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 font-bold text-left cursor-pointer flex items-center gap-2"
+                  >
+                    <RefreshCw className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>Probar Restauración SHA-256</span>
+                  </button>
+                </div>
+
+                {(continuityData?.simulacros_drp || []).length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-stone-100">
+                    <p className="text-[11px] font-bold text-stone-500 uppercase">Últimos Simulacros Ejecutados</p>
+                    {continuityData!.simulacros_drp.slice(0, 4).map((d) => (
+                      <div key={d.id} className="p-2.5 rounded-xl bg-[#FAF8F5] border border-[#E6DFD5] text-[11px] space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-bold text-stone-900">{d.codigo} · {d.escenarioDisplay}</span>
+                          <span className="font-mono font-bold text-emerald-700">{d.tiempo_recuperacion_seg}s</span>
+                        </div>
+                        <p className="text-stone-600">{d.detalle_ejecucion}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-6 p-5 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-4">
+                <h3 className="text-sm font-bold text-stone-900">Procedimiento DRP de Recuperación (8 Pasos)</h3>
+                <ul className="space-y-2 text-xs text-stone-700">
+                  {(continuityData?.runbook_8_pasos || []).map((paso, idx) => (
+                    <li key={idx} className="p-2 rounded-lg bg-[#FAF8F5] border border-[#E6DFD5]">
+                      {paso}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            {/* Matriz Evento - Tipo - Responsable - Acción - Tiempo Máximo */}
+            <div className="bg-white rounded-2xl border border-[#E6DFD5] shadow-xs overflow-hidden">
+              <div className="p-4 border-b border-stone-100">
+                <h3 className="text-sm font-bold text-stone-900">Matriz de Respuesta ante Desastres (Evento · Responsable · Acción · Tiempo Máximo)</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#FAF8F5] text-stone-600 font-bold text-[11px] border-b border-[#E6DFD5]">
+                    <tr>
+                      <th className="py-2.5 px-4">Evento / Escenario</th>
+                      <th className="py-2.5 px-3">Tipo</th>
+                      <th className="py-2.5 px-3">Responsable</th>
+                      <th className="py-2.5 px-3">Acción Técnica Automatizada / Operativa</th>
+                      <th className="py-2.5 px-4 text-right">Tiempo Máx.</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {(continuityData?.matriz_eventos_drp || []).map((row, idx) => (
+                      <tr key={idx} className="hover:bg-stone-50/70">
+                        <td className="py-2.5 px-4 font-bold text-stone-900">{row.evento}</td>
+                        <td className="py-2.5 px-3 text-stone-600">{row.tipo}</td>
+                        <td className="py-2.5 px-3 font-semibold text-stone-800">{row.responsable}</td>
+                        <td className="py-2.5 px-3 text-stone-600">{row.accion}</td>
+                        <td className="py-2.5 px-4 font-mono font-bold text-rose-700 text-right">{row.tiempo_maximo}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

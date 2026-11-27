@@ -2067,3 +2067,61 @@ class MonitoringEventViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_200_OK)
 
 
+class ContinuityViewSet(viewsets.ViewSet):
+    """
+    Gestión de Continuidad del Servicio, Alta Disponibilidad (HA),
+    Respaldos Regla 3-2-1 y Recuperación ante Desastres (DRP).
+    """
+    permission_classes = [AllowAny]
+
+    @action(detail=False, methods=['get'], url_path='overview')
+    def overview(self, request):
+        from .continuity import get_continuity_overview
+        return Response(get_continuity_overview(), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='backup')
+    def backup(self, request):
+        from .continuity import run_321_backup
+        from .models import ContinuityBackupRecord
+        tipo = request.data.get('tipo', ContinuityBackupRecord.Tipo.COMPLETO)
+        if tipo not in dict(ContinuityBackupRecord.Tipo.choices):
+            tipo = ContinuityBackupRecord.Tipo.COMPLETO
+        recurso = request.data.get('recurso', 'Base de Datos MySQL')
+        record = run_321_backup(backup_type=tipo, recurso=recurso)
+        return Response({
+            "success": True,
+            "respaldo": {
+                "id": record.id,
+                "codigo": record.codigo,
+                "tipo": record.tipo,
+                "recurso": record.recurso,
+                "archivo_nombre": record.archivo_nombre,
+                "tamano_kb": round(record.tamano_bytes / 1024, 1),
+                "checksum_sha256": record.checksum_sha256,
+                "estado": record.estado,
+                "observaciones": record.observaciones,
+                "created_at": record.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+            }
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'], url_path='verify-restore')
+    def verify_restore(self, request):
+        from .continuity import verify_and_dry_run_restore
+        backup_id = request.data.get('backup_id')
+        res = verify_and_dry_run_restore(backup_id=backup_id)
+        code = status.HTTP_200_OK if res.get('success') else status.HTTP_500_INTERNAL_SERVER_ERROR
+        return Response(res, status=code)
+
+    @action(detail=False, methods=['post'], url_path='simulate-drill')
+    def simulate_drill(self, request):
+        from .continuity import simulate_drp_drill
+        from .models import DrpDrillEvent
+        escenario = request.data.get('escenario', DrpDrillEvent.Escenario.FALLA_MASTER_BD)
+        if escenario not in dict(DrpDrillEvent.Escenario.choices):
+            escenario = DrpDrillEvent.Escenario.FALLA_MASTER_BD
+        responsable = request.data.get('responsable', 'Guardia TI SUMAQ')
+        res = simulate_drp_drill(escenario=escenario, responsable=responsable)
+        return Response(res, status=status.HTTP_201_CREATED)
+
+
+

@@ -274,3 +274,76 @@ export interface MonitoringHealthResponse {
   politicas_monitoreo: PoliticaMonitoreo[];
 }
 
+export interface ContinuityBackupRecordItem {
+  id: number;
+  codigo: string;
+  tipo: string;
+  recurso: string;
+  archivo_nombre: string;
+  tamano_kb: number;
+  checksum_sha256: string;
+  cifrado: boolean;
+  copia_local: boolean;
+  copia_medio_secundario: boolean;
+  copia_externa_offsite: boolean;
+  estado: string;
+  observaciones: string;
+  created_at: string;
+}
+
+export interface DrpDrillItem {
+  id: number;
+  codigo: string;
+  escenario: string;
+  escenarioDisplay: string;
+  estado: string;
+  tiempo_recuperacion_seg: number;
+  rto_objetivo_min: number;
+  rpo_objetivo_min: number;
+  detalle_ejecucion: string;
+  responsable: string;
+  created_at: string;
+}
+
+export interface ContinuityOverviewResponse {
+  disponibilidad_objetivo: string;
+  rto_max_minutos: number;
+  rpo_objetivo_minutos: number;
+  rpo_actual_minutos: number | null;
+  regla_321_cumplida: boolean;
+  cluster_ha: {
+    master: { nombre: string; online: boolean; latencia_ms: number; rol: string };
+    replica: {
+      nombre: string;
+      configurado: boolean;
+      online: boolean;
+      latencia_ms: number;
+      io_running: string;
+      sql_running: string;
+      seconds_behind_master: number;
+      rol: string;
+    };
+    redis: { nombre: string; online: boolean; latencia_ms: number; persistencia: string };
+    router_ha: { activo: boolean; failover_conmutado: boolean; politica: string };
+  };
+  servicios_criticos: Array<{
+    id: number;
+    servicio: string;
+    criticidad: string;
+    rto: string;
+    rpo: string;
+    estado: string;
+    estrategia: string;
+  }>;
+  respaldos: ContinuityBackupRecordItem[];
+  simulacros_drp: DrpDrillItem[];
+  matriz_eventos_drp: Array<{
+    evento: string;
+    tipo: string;
+    responsable: string;
+    accion: string;
+    tiempo_maximo: string;
+  }>;
+  runbook_8_pasos: string[];
+}
+

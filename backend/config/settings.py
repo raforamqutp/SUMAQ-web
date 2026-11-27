@@ -57,6 +57,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'apps.common.idempotency.IdempotencyMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -91,24 +92,44 @@ if is_testing:
         }
     }
 elif db_engine == 'mysql':
+    _db_host = os.environ.get('DB_HOST', '127.0.0.1')
+    _replica_default_host = 'mysql-slave' if _db_host == 'mysql-master' else _db_host
+    _replica_default_port = '3306' if _db_host == 'mysql-master' else '3309'
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.mysql',
             'NAME': os.environ.get('DB_NAME', 'sumaq_spa'),
             'USER': os.environ.get('DB_USER', 'root'),
             'PASSWORD': os.environ.get('DB_PASSWORD', ''),
-            'HOST': os.environ.get('DB_HOST', '127.0.0.1'),
+            'HOST': _db_host,
             'PORT': os.environ.get('DB_PORT', '3306'),
+            'CONN_MAX_AGE': 60,
             'OPTIONS': {
                 'charset': 'utf8mb4',
+                'connect_timeout': 3,
                 'init_command': "SET sql_mode='STRICT_TRANS_TABLES', time_zone='+00:00'",
             },
             'TEST': {
                 'ENGINE': 'django.db.backends.sqlite3',
                 'NAME': BASE_DIR / 'test_db.sqlite3',
             }
+        },
+        'replica': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': os.environ.get('DB_NAME', 'sumaq_spa'),
+            'USER': os.environ.get('DB_USER', 'root'),
+            'PASSWORD': os.environ.get('DB_PASSWORD', ''),
+            'HOST': os.environ.get('DB_REPLICA_HOST', _replica_default_host),
+            'PORT': os.environ.get('DB_REPLICA_PORT', _replica_default_port),
+            'CONN_MAX_AGE': 60,
+            'OPTIONS': {
+                'charset': 'utf8mb4',
+                'connect_timeout': 3,
+                'init_command': "SET sql_mode='STRICT_TRANS_TABLES', time_zone='+00:00'",
+            },
         }
     }
+    DATABASE_ROUTERS = ['config.db_router.PrimaryReplicaRouter']
 else:
     DATABASES = {
         'default': {
@@ -223,4 +244,6 @@ CORS_ALLOW_HEADERS = [
     'user-agent',
     'x-csrftoken',
     'x-requested-with',
+    'x-idempotency-key',
+    'x-offline-queue',
 ]

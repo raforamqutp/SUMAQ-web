@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { OfflineQueue, OfflineOutboxItem } from './offlineQueue';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -9,19 +10,23 @@ export const apiClient = axios.create({
   },
 });
 
-// Adjuntar JWT si existe
+// Adjuntar JWT e Idempotency Key en mutaciones para prevenir duplicados tras reconexión
 apiClient.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('sumaq_access_token');
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    const method = (config.method || 'GET').toUpperCase();
+    if (['POST', 'PUT', 'PATCH'].includes(method) && config.headers && !config.headers['X-Idempotency-Key']) {
+      config.headers['X-Idempotency-Key'] = OfflineQueue.generateIdempotencyKey();
+    }
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// Refresh automático de token si expira (401)
+// Refresh automático de token (401) + Cola Offline ante corte de red/servidor
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -45,9 +50,65 @@ apiClient.interceptors.response.use(
         }
       }
     }
+
+    const method = (originalRequest?.method || 'GET').toUpperCase();
+    const isNetworkOrGatewayError =
+      !error.response ||
+      error.code === 'ERR_NETWORK' ||
+      [502, 503, 504].includes(error.response?.status);
+    const reqUrl = String(originalRequest?.url || '');
+    const allowQueue =
+      ['POST', 'PUT', 'PATCH'].includes(method) &&
+      originalRequest?.headers?.['X-Offline-Queue'] !== 'false' &&
+      !reqUrl.includes('/auth/login') &&
+      !reqUrl.includes('/auth/refresh');
+
+    if (isNetworkOrGatewayError && allowQueue) {
+      let parsedData = originalRequest.data;
+      if (typeof parsedData === 'string') {
+        try {
+          parsedData = JSON.parse(parsedData);
+        } catch {
+          // mantener string si no es JSON
+        }
+      }
+      const queued = OfflineQueue.enqueue({
+        method,
+        url: reqUrl,
+        data: parsedData,
+        idempotencyKey: originalRequest.headers?.['X-Idempotency-Key'],
+      });
+      return Promise.resolve({
+        data: {
+          queued_offline: true,
+          idempotency_key: queued.idempotencyKey,
+          message: 'Sin conexión: operación guardada en cola segura para sincronización automática.',
+        },
+        status: 202,
+        statusText: 'Accepted (Offline Outbox)',
+        headers: {},
+        config: originalRequest,
+      });
+    }
+
     return Promise.reject(error);
   }
 );
+
+export async function flushOfflineOutbox(): Promise<{ synced: number; remaining: number }> {
+  return OfflineQueue.flush(async (item: OfflineOutboxItem) => {
+    const res = await apiClient.request({
+      method: item.method as any,
+      url: item.url,
+      data: item.data,
+      headers: {
+        'X-Idempotency-Key': item.idempotencyKey,
+        'X-Offline-Queue': 'false',
+      },
+    });
+    return res.status >= 200 && res.status < 300;
+  });
+}
 
 // Descarga de PDF con fallback a nueva pestaña si falla el blob
 export async function downloadPdf(endpointUrl: string, defaultFilename: string = 'Comprobante_Sumaq.pdf') {

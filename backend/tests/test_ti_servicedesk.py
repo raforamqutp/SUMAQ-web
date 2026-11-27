@@ -331,3 +331,63 @@ def test_metricas_dashboard_dinamicas():
     assert any('Anthony Luque' in t['nombre'] for t in data['matriz_tecnicos'])
 
 
+@pytest.mark.django_db
+def test_idempotencia_peticiones_post_evita_duplicados():
+    """Valida que dos POST con el mismo X-Idempotency-Key creen un solo registro (protección ante reconexión offline)."""
+    client = APIClient()
+    payload = {
+        "tipo": "INCIDENCIA",
+        "prioridad": "P2_ALTA",
+        "modulo": "Punto de Venta / Caja",
+        "asunto": "Cobro interrumpido por corte de red en recepción",
+        "descripcion": "Reintento automático tras reconexión",
+        "solicitante_nombre": "Recepción Turno Tarde",
+        "solicitante_email": "recepcion@sumaqspa.pe",
+        "solicitante_rol": "RECEPCIONISTA"
+    }
+    headers = {"HTTP_X_IDEMPOTENCY_KEY": "test-uuid-offline-0001"}
+    r1 = client.post('/api/ti/tickets/', payload, format='json', **headers)
+    r2 = client.post('/api/ti/tickets/', payload, format='json', **headers)
+    assert r1.status_code == 201
+    assert r2.status_code == 201
+    assert r1.json()['codigo'] == r2.json()['codigo']
+    assert r2.json().get('_idempotent_replay') is True
+    assert Ticket.objects.filter(asunto=payload['asunto']).count() == 1
+
+
+@pytest.mark.django_db
+def test_continuidad_backup_321_verify_y_simulacro_drp():
+    """Valida el ciclo completo de Continuidad: respaldo 3-2-1 SHA-256, dry-run restore, simulacro DRP y overview."""
+    Ticket.objects.create(
+        codigo="INC-2026-BKP-1",
+        tipo=Ticket.Tipo.INCIDENCIA,
+        prioridad=Ticket.Prioridad.P2_ALTA,
+        asunto="Registro de prueba para respaldo 3-2-1",
+        descripcion="Verificación de integridad",
+        sla_horas=8,
+    )
+    client = APIClient()
+    bkp_res = client.post('/api/ti/continuity/backup/', {"tipo": "COMPLETO"}, format='json')
+    assert bkp_res.status_code == 201
+    bkp_data = bkp_res.json()
+    assert bkp_data['success'] is True
+    assert len(bkp_data['respaldo']['checksum_sha256']) == 64
+
+    ver_res = client.post('/api/ti/continuity/verify-restore/', {"backup_id": bkp_data['respaldo']['id']}, format='json')
+    assert ver_res.status_code == 200
+    assert ver_res.json()['sha256_valido'] is True
+    assert ver_res.json()['registros_validados'] >= 1
+
+    drill_res = client.post('/api/ti/continuity/simulate-drill/', {"escenario": "CAIDA_RED"}, format='json')
+    assert drill_res.status_code == 201
+    assert drill_res.json()['success'] is True
+
+    ov_res = client.get('/api/ti/continuity/overview/')
+    assert ov_res.status_code == 200
+    ov = ov_res.json()
+    assert ov['regla_321_cumplida'] is True
+    assert len(ov['servicios_criticos']) >= 5
+    assert len(ov['runbook_8_pasos']) == 8
+    assert len(ov['simulacros_drp']) >= 1
+
+

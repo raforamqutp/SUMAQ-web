@@ -319,3 +319,97 @@ class MonitoringEvent(models.Model):
         super().save(*args, **kwargs)
 
 
+class ContinuityBackupRecord(models.Model):
+    class Tipo(models.TextChoices):
+        COMPLETO = 'COMPLETO', 'Completo (Full)'
+        INCREMENTAL = 'INCREMENTAL', 'Incremental'
+        DIFERENCIAL = 'DIFERENCIAL', 'Diferencial'
+
+    class Estado(models.TextChoices):
+        VERIFICADO = 'VERIFICADO', 'Verificado (SHA-256)'
+        RESTAURADO_OK = 'RESTAURADO_OK', 'Restore Validado (Dry-Run)'
+        FALLIDO = 'FALLIDO', 'Fallido'
+
+    codigo = models.CharField('Código Respaldo', max_length=40, unique=True, db_index=True)
+    tipo = models.CharField('Tipo de Respaldo', max_length=20, choices=Tipo.choices, default=Tipo.COMPLETO)
+    recurso = models.CharField('Recurso Respaldado', max_length=100, default='Base de Datos MySQL')
+    archivo_nombre = models.CharField('Archivo', max_length=180)
+    archivo_ruta = models.CharField('Ruta Local Primaria', max_length=255)
+    tamano_bytes = models.BigIntegerField('Tamaño (Bytes)', default=0)
+    checksum_sha256 = models.CharField('Checksum SHA-256', max_length=64)
+    cifrado = models.BooleanField('Cifrado / Protegido', default=True)
+    copia_local = models.BooleanField('Copia 1: Almacenamiento Local', default=True)
+    copia_medio_secundario = models.BooleanField('Copia 2: Medio Secundario', default=True)
+    copia_externa_offsite = models.BooleanField('Copia 3: Sitio Externo / Cloud', default=True)
+    estado = models.CharField('Estado', max_length=20, choices=Estado.choices, default=Estado.VERIFICADO)
+    rpo_minutos = models.IntegerField('RPO Aplicado (min)', default=15)
+    rto_minutos = models.IntegerField('RTO Objetivo (min)', default=60)
+    observaciones = models.TextField('Observaciones', blank=True, default='')
+    created_at = models.DateTimeField('Fecha de Ejecución', default=timezone.now)
+
+    class Meta:
+        db_table = 'ti_continuidad_respaldos'
+        verbose_name = 'Respaldo 3-2-1'
+        verbose_name_plural = 'Respaldos 3-2-1'
+        ordering = ['-created_at', '-id']
+
+    @classmethod
+    def generar_siguiente_codigo(cls) -> str:
+        year = timezone.now().year
+        base = f"BKP-{year}-"
+        existentes = cls.objects.filter(codigo__startswith=base).values_list('codigo', flat=True)
+        max_num = 0
+        for cod in existentes:
+            suf = cod.replace(base, '').split('-')[0]
+            if suf.isdigit():
+                max_num = max(max_num, int(suf))
+        nuevo = max_num + 1
+        while cls.objects.filter(codigo=f"{base}{nuevo:04d}").exists():
+            nuevo += 1
+        return f"{base}{nuevo:04d}"
+
+
+class DrpDrillEvent(models.Model):
+    class Escenario(models.TextChoices):
+        CORTE_ENERGIA = 'CORTE_ENERGIA', 'Corte Eléctrico / Sitio Alterno'
+        CAIDA_RED = 'CAIDA_RED', 'Corte de Internet / Cola Offline'
+        FALLA_MASTER_BD = 'FALLA_MASTER_BD', 'Caída Nodo Master / Failover Réplica'
+        RESTAURACION_BACKUP = 'RESTAURACION_BACKUP', 'Validación de Restauración (Dry-Run)'
+
+    class Estado(models.TextChoices):
+        EXITOSO = 'EXITOSO', 'Exitoso (Dentro de RTO/RPO)'
+        DEGRADADO = 'DEGRADADO', 'Operación en Modo Contingencia'
+        FALLIDO = 'FALLIDO', 'Fallido'
+
+    codigo = models.CharField('Código DRP', max_length=40, unique=True, db_index=True)
+    escenario = models.CharField('Escenario de Contingencia', max_length=40, choices=Escenario.choices)
+    estado = models.CharField('Resultado', max_length=20, choices=Estado.choices, default=Estado.EXITOSO)
+    tiempo_recuperacion_seg = models.FloatField('Tiempo de Recuperación (seg)', default=1.2)
+    rto_objetivo_min = models.IntegerField('RTO Objetivo (min)', default=60)
+    rpo_objetivo_min = models.IntegerField('RPO Objetivo (min)', default=15)
+    detalle_ejecucion = models.TextField('Detalle Técnico de Validación')
+    responsable = models.CharField('Responsable', max_length=120, default='Equipo TI SUMAQ')
+    created_at = models.DateTimeField('Fecha de Ejecución', default=timezone.now)
+
+    class Meta:
+        db_table = 'ti_drp_simulacros'
+        verbose_name = 'Simulacro / Prueba DRP'
+        verbose_name_plural = 'Simulacros / Pruebas DRP'
+        ordering = ['-created_at', '-id']
+
+    @classmethod
+    def generar_siguiente_codigo(cls) -> str:
+        year = timezone.now().year
+        base = f"DRP-{year}-"
+        existentes = cls.objects.filter(codigo__startswith=base).values_list('codigo', flat=True)
+        max_num = 0
+        for cod in existentes:
+            suf = cod.replace(base, '').split('-')[0]
+            if suf.isdigit():
+                max_num = max(max_num, int(suf))
+        nuevo = max_num + 1
+        while cls.objects.filter(codigo=f"{base}{nuevo:04d}").exists():
+            nuevo += 1
+        return f"{base}{nuevo:04d}"
+
+

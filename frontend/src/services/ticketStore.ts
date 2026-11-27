@@ -1,4 +1,4 @@
-import { Ticket, TicketPriority, TicketType, JiraConfig, AreaCambio, TipoCambio, ImpactoRiesgo, ITILDashboardMetrics, KdbArticle, MonitoringEvent, MonitoringHealthResponse } from '../types/tickets';
+import { Ticket, TicketPriority, TicketType, JiraConfig, AreaCambio, TipoCambio, ImpactoRiesgo, ITILDashboardMetrics, KdbArticle, MonitoringEvent, MonitoringHealthResponse, ContinuityOverviewResponse } from '../types/tickets';
 
 const STORAGE_KEY = 'sumaq_itil_tickets_v1';
 const JIRA_CONFIG_KEY = 'sumaq_jira_config_v1';
@@ -856,6 +856,60 @@ export const TicketStore = {
       console.warn('[TicketStore] Error mitigando evento:', e);
     }
     return null;
+  },
+
+  async getContinuityOverview(): Promise<ContinuityOverviewResponse | null> {
+    try {
+      const resp = await fetch('/api/ti/continuity/overview/');
+      if (resp.ok) {
+        return (await resp.json()) as ContinuityOverviewResponse;
+      }
+    } catch (e) {
+      console.warn('[TicketStore] Error obteniendo continuidad DRP:', e);
+    }
+    return null;
+  },
+
+  async runContinuityBackup(tipo: 'COMPLETO' | 'INCREMENTAL' | 'DIFERENCIAL' = 'COMPLETO'): Promise<any> {
+    try {
+      const resp = await fetch('/api/ti/continuity/backup/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tipo })
+      });
+      if (resp.ok) return await resp.json();
+    } catch (e) {
+      console.warn('[TicketStore] Error ejecutando respaldo 3-2-1:', e);
+    }
+    return { success: false };
+  },
+
+  async verifyContinuityRestore(backupId?: number): Promise<any> {
+    try {
+      const resp = await fetch('/api/ti/continuity/verify-restore/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(backupId ? { backup_id: backupId } : {})
+      });
+      return await resp.json();
+    } catch (e) {
+      console.warn('[TicketStore] Error verificando restore SHA-256:', e);
+    }
+    return { success: false };
+  },
+
+  async simulateDrpDrill(escenario: string, responsable?: string): Promise<any> {
+    try {
+      const resp = await fetch('/api/ti/continuity/simulate-drill/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ escenario, responsable: responsable || 'Guardia TI SUMAQ' })
+      });
+      if (resp.ok) return await resp.json();
+    } catch (e) {
+      console.warn('[TicketStore] Error ejecutando simulacro DRP:', e);
+    }
+    return { success: false };
   },
 
   resetDefaults(): void {
