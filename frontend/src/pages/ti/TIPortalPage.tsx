@@ -131,6 +131,27 @@ export const TIPortalPage: React.FC = () => {
     }
   };
 
+  const handleApplyRestore = async (backupId: number, codigo: string) => {
+    const confirmed = window.confirm(
+      `¿Deseas restaurar en MySQL los registros guardados en ${codigo}?\n\nEsto descifrará el respaldo (verificando SHA-256) y aplicará los datos sobre la base de datos activa.`
+    );
+    if (!confirmed) return;
+
+    setIsRunningBackup(true);
+    setContinuityMessage(null);
+    try {
+      const res = await TicketStore.restoreContinuityBackup(backupId);
+      if (res?.success) {
+        setContinuityMessage(`Restauración real aplicada desde ${res.codigo} (copia ${res.origen_copia || 'primary'}): ${res.registros_validados} registros restaurados en MySQL en ${res.tiempo_seg}s.`);
+      } else {
+        setContinuityMessage(`Error restaurando respaldo: ${res?.error || 'Revisión requerida'}`);
+      }
+      await fetchContinuity();
+    } finally {
+      setIsRunningBackup(false);
+    }
+  };
+
   const handleSimulateDrill = async (escenario: string) => {
     setIsRunningBackup(true);
     setContinuityMessage(null);
@@ -3392,13 +3413,22 @@ export const TIPortalPage: React.FC = () => {
                             </span>
                           </td>
                           <td className="py-2.5 px-4 text-right">
-                            <button
-                              onClick={() => handleVerifyRestore(b.id)}
-                              disabled={isRunningBackup}
-                              className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-[11px] font-semibold cursor-pointer"
-                            >
-                              Probar Restore
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => handleVerifyRestore(b.id)}
+                                disabled={isRunningBackup}
+                                className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-[11px] font-semibold cursor-pointer"
+                              >
+                                Probar Restore
+                              </button>
+                              <button
+                                onClick={() => handleApplyRestore(b.id, b.codigo)}
+                                disabled={isRunningBackup}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                Restaurar BD
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))

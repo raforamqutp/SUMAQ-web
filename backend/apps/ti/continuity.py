@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import socket
+import tempfile
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.cache import cache
 from django.core.management import call_command
-from django.db import connections
+from django.db import connections, transaction
 from django.utils import timezone
 
 from config.db_router import is_master_available
@@ -131,10 +132,11 @@ def run_321_backup(
     return record
 
 
-def verify_and_dry_run_restore(backup_id: int | None = None) -> dict:
+def verify_and_dry_run_restore(backup_id: int | None = None, apply_restore: bool = False) -> dict:
     """
     Verifica la integridad SHA-256 de las 3 copias 3-2-1 y realiza una
-    restauración de prueba (dry-run) en memoria sin alterar la BD productiva.
+    restauración de prueba (dry-run) en memoria, o aplica la restauración real
+    en MySQL mediante loaddata cuando apply_restore=True.
     """
     if backup_id:
         record = ContinuityBackupRecord.objects.filter(pk=backup_id).first()
@@ -149,35 +151,69 @@ def verify_and_dry_run_restore(backup_id: int | None = None) -> dict:
     p2 = roots['secondary'] / record.archivo_nombre
     p3 = roots['offsite'] / record.archivo_nombre
 
-    t0 = time.perf_counter()
-    if not p1.exists():
-        record.estado = ContinuityBackupRecord.Estado.FALLIDO
-        record.observaciones = 'No se encontró la copia primaria en disco.'
-        record.save(update_fields=['estado', 'observaciones'])
-        return {'success': False, 'error': record.observaciones, 'codigo': record.codigo}
-
-    raw_bytes = p1.read_bytes()
-    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
-    sha_ok = actual_sha == record.checksum_sha256
-
     copies_ok = {
         'copia_1_local': p1.exists(),
         'copia_2_medio_secundario': p2.exists(),
         'copia_3_externa_offsite': p3.exists(),
     }
 
+    t0 = time.perf_counter()
+    raw_bytes = None
+    source_label = None
+    sha_ok = False
+
+    for label, candidate in (('primary', p1), ('secondary', p2), ('offsite', p3)):
+        if candidate.exists():
+            candidate_bytes = candidate.read_bytes()
+            if hashlib.sha256(candidate_bytes).hexdigest() == record.checksum_sha256:
+                raw_bytes = candidate_bytes
+                source_label = label
+                sha_ok = True
+                break
+
+    if raw_bytes is None:
+        if not any(copies_ok.values()):
+            record.estado = ContinuityBackupRecord.Estado.FALLIDO
+            record.observaciones = 'No se encontró ninguna de las 3 copias en disco.'
+            record.save(update_fields=['estado', 'observaciones'])
+            return {'success': False, 'error': record.observaciones, 'codigo': record.codigo}
+        record.estado = ContinuityBackupRecord.Estado.FALLIDO
+        record.observaciones = 'Checksum SHA-256 no coincide con el manifiesto de integridad.'
+        record.save(update_fields=['estado', 'observaciones'])
+        return {
+            'success': False,
+            'codigo': record.codigo,
+            'sha256_valido': False,
+            'error': record.observaciones,
+        }
+
     parsed_count = 0
     restore_ok = False
-    if sha_ok:
+    decompressed = b''
+    try:
+        decrypted = _hmac_obfuscate_bytes(raw_bytes)
+        decompressed = gzip.decompress(decrypted)
+        objects_list = json.loads(decompressed.decode('utf-8'))
+        parsed_count = len(objects_list) if isinstance(objects_list, list) else 0
+        restore_ok = isinstance(objects_list, list)
+    except Exception as exc:
+        restore_ok = False
+        record.observaciones = f'Error en descompresión/descifrado del respaldo: {exc}'
+
+    if restore_ok and apply_restore:
+        tmp_path = None
         try:
-            decrypted = _hmac_obfuscate_bytes(raw_bytes)
-            decompressed = gzip.decompress(decrypted)
-            objects_list = json.loads(decompressed.decode('utf-8'))
-            parsed_count = len(objects_list) if isinstance(objects_list, list) else 0
-            restore_ok = isinstance(objects_list, list)
+            with tempfile.NamedTemporaryFile(mode='wb', suffix='.json', delete=False) as tmp:
+                tmp.write(decompressed)
+                tmp_path = tmp.name
+            with transaction.atomic(using='default'):
+                call_command('loaddata', tmp_path, database='default', verbosity=0)
         except Exception as exc:
             restore_ok = False
-            record.observaciones = f'Error en dry-run de descompresión: {exc}'
+            record.observaciones = f'Error aplicando restauración en BD: {exc}'
+        finally:
+            if tmp_path:
+                Path(tmp_path).unlink(missing_ok=True)
 
     elapsed_seg = round(time.perf_counter() - t0, 3)
 
@@ -186,14 +222,23 @@ def verify_and_dry_run_restore(backup_id: int | None = None) -> dict:
         record.copia_local = copies_ok['copia_1_local']
         record.copia_medio_secundario = copies_ok['copia_2_medio_secundario']
         record.copia_externa_offsite = copies_ok['copia_3_externa_offsite']
-        record.observaciones = (
-            f'SHA-256 verificado y dry-run restore exitoso ({parsed_count} registros validados en {elapsed_seg}s).'
-        )
+        if apply_restore:
+            record.observaciones = (
+                f'Restauración real aplicada en MySQL desde copia {source_label} '
+                f'({parsed_count} registros restaurados en {elapsed_seg}s).'
+            )
+        else:
+            record.observaciones = (
+                f'SHA-256 verificado ({source_label}) y dry-run restore exitoso '
+                f'({parsed_count} registros validados en {elapsed_seg}s).'
+            )
         record.save()
         return {
             'success': True,
             'codigo': record.codigo,
             'sha256_valido': True,
+            'restaurado_en_bd': apply_restore,
+            'origen_copia': source_label,
             'registros_validados': parsed_count,
             'tiempo_seg': elapsed_seg,
             'copias': copies_ok,
@@ -207,6 +252,11 @@ def verify_and_dry_run_restore(backup_id: int | None = None) -> dict:
         'sha256_valido': sha_ok,
         'error': record.observaciones or 'Fallo de verificación de integridad.',
     }
+
+
+def restore_from_backup(backup_id: int | None = None) -> dict:
+    """Restaura realmente los datos de un respaldo 3-2-1 verificado en la base de datos."""
+    return verify_and_dry_run_restore(backup_id=backup_id, apply_restore=True)
 
 
 def get_cluster_ha_status() -> dict:

@@ -2108,7 +2108,16 @@ class ContinuityViewSet(viewsets.ViewSet):
     def verify_restore(self, request):
         from .continuity import verify_and_dry_run_restore
         backup_id = request.data.get('backup_id')
-        res = verify_and_dry_run_restore(backup_id=backup_id)
+        apply_restore = bool(request.data.get('apply_restore', False))
+        res = verify_and_dry_run_restore(backup_id=backup_id, apply_restore=apply_restore)
+        code = status.HTTP_200_OK if res.get('success') else status.HTTP_500_INTERNAL_SERVER_ERROR
+        return Response(res, status=code)
+
+    @action(detail=False, methods=['post'], url_path='restore')
+    def restore(self, request):
+        from .continuity import restore_from_backup
+        backup_id = request.data.get('backup_id')
+        res = restore_from_backup(backup_id=backup_id)
         code = status.HTTP_200_OK if res.get('success') else status.HTTP_500_INTERNAL_SERVER_ERROR
         return Response(res, status=code)
 

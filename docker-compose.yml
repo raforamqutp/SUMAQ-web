@@ -106,6 +106,7 @@ services:
     volumes:
       - backend_media:/app/media
       - backend_static:/app/staticfiles
+      - ./database/backups:/database/backups
     depends_on:
       mysql-master:
         condition: service_healthy

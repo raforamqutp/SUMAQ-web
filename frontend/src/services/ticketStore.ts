@@ -898,6 +898,20 @@ export const TicketStore = {
     return { success: false };
   },
 
+  async restoreContinuityBackup(backupId: number): Promise<any> {
+    try {
+      const resp = await fetch('/api/ti/continuity/restore/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backup_id: backupId })
+      });
+      return await resp.json();
+    } catch (e) {
+      console.warn('[TicketStore] Error restaurando respaldo en BD:', e);
+    }
+    return { success: false };
+  },
+
   async simulateDrpDrill(escenario: string, responsable?: string): Promise<any> {
     try {
       const resp = await fetch('/api/ti/continuity/simulate-drill/', {

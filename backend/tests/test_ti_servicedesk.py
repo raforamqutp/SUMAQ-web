@@ -391,3 +391,41 @@ def test_continuidad_backup_321_verify_y_simulacro_drp():
     assert len(ov['simulacros_drp']) >= 1
 
 
+@pytest.mark.django_db
+def test_continuidad_restore_real_en_bd(tmp_path, monkeypatch):
+    """Valida que /api/ti/continuity/restore/ descifre y restaure registros eliminados en BD."""
+    roots = {
+        'primary': tmp_path / 'primary',
+        'secondary': tmp_path / 'secondary_mirror',
+        'offsite': tmp_path / 'offsite_cloud_sync',
+    }
+    for p in roots.values():
+        p.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr('apps.ti.continuity._get_backup_roots', lambda: roots)
+
+    Ticket.objects.create(
+        codigo="INC-2026-RESTORE-1",
+        tipo=Ticket.Tipo.INCIDENCIA,
+        prioridad=Ticket.Prioridad.P2_ALTA,
+        asunto="Ticket previo al respaldo",
+        descripcion="Debe recuperarse tras restore",
+        sla_horas=8,
+    )
+    client = APIClient()
+    bkp_res = client.post('/api/ti/continuity/backup/', {"tipo": "COMPLETO"}, format='json')
+    assert bkp_res.status_code == 201
+    bkp_id = bkp_res.json()['respaldo']['id']
+
+    # Simular pérdida de registro posterior al respaldo
+    Ticket.objects.filter(codigo="INC-2026-RESTORE-1").delete()
+    assert not Ticket.objects.filter(codigo="INC-2026-RESTORE-1").exists()
+
+    res_restore = client.post('/api/ti/continuity/restore/', {"backup_id": bkp_id}, format='json')
+    assert res_restore.status_code == 200
+    data = res_restore.json()
+    assert data['success'] is True
+    assert data['restaurado_en_bd'] is True
+    assert data['sha256_valido'] is True
+    assert Ticket.objects.filter(codigo="INC-2026-RESTORE-1").exists()
+
+
