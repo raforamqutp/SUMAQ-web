@@ -1,13 +1,19 @@
 from rest_framework import serializers
-from .models import Ticket, KdbArticle, MonitoringEvent
+from .models import (
+    Ticket,
+    KdbArticle,
+    MonitoringEvent,
+    MonitoringPolicy,
+    CriticalServiceConfig,
+    DrpProtocolStep,
+)
 
 
 class TicketSerializer(serializers.ModelSerializer):
-    # Aliases camelCase para compatibilidad transparente con TypeScript
     id = serializers.CharField(source='codigo')
     solicitanteNombre = serializers.CharField(source='solicitante_nombre')
-    solicitanteEmail = serializers.EmailField(source='solicitante_email')
-    solicitanteRol = serializers.CharField(source='solicitante_rol')
+    solicitanteEmail = serializers.EmailField(source='solicitante_email', allow_blank=True)
+    solicitanteRol = serializers.CharField(source='solicitante_rol', allow_blank=True)
     slaHoras = serializers.IntegerField(source='sla_horas')
     slaFechaLimite = serializers.SerializerMethodField()
     fechaCreacion = serializers.SerializerMethodField()
@@ -22,7 +28,6 @@ class TicketSerializer(serializers.ModelSerializer):
     githubUrl = serializers.CharField(source='github_url', allow_blank=True, required=False)
     kdbCodigo = serializers.CharField(source='kdb_codigo', allow_blank=True, required=False)
 
-    # Campos Control de Cambios (Semana 11 - ITIL v4)
     areaCambio = serializers.CharField(source='area_cambio', allow_null=True, required=False)
     tipoCambio = serializers.CharField(source='tipo_cambio', allow_null=True, required=False)
     impactoRiesgo = serializers.CharField(source='impacto_riesgo', allow_null=True, required=False)
@@ -49,7 +54,6 @@ class TicketSerializer(serializers.ModelSerializer):
             'jiraKey', 'jira_key', 'jiraUrl', 'jira_url',
             'githubUrl', 'github_url',
             'kdbCodigo', 'kdb_codigo',
-            # Semana 11
             'areaCambio', 'area_cambio',
             'tipoCambio', 'tipo_cambio',
             'impactoRiesgo', 'impacto_riesgo',
@@ -57,33 +61,23 @@ class TicketSerializer(serializers.ModelSerializer):
             'planRollback', 'plan_rollback',
             'cabAprobador', 'cab_aprobado_por',
             'cabActa', 'cab_acta_numero',
-            'cabFechaAprobacion', 'cab_fecha_aprobacion'
+            'cabFechaAprobacion', 'cab_fecha_aprobacion',
         ]
 
     def get_slaFechaLimite(self, obj):
-        if obj.sla_fecha_limite:
-            return obj.sla_fecha_limite.strftime('%Y-%m-%d %H:%M:%S')
-        return ""
+        return obj.sla_fecha_limite.strftime('%Y-%m-%d %H:%M:%S') if obj.sla_fecha_limite else ""
 
     def get_fechaCreacion(self, obj):
-        if obj.created_at:
-            return obj.created_at.strftime('%Y-%m-%d %H:%M:%S')
-        return ""
+        return obj.created_at.strftime('%Y-%m-%d %H:%M:%S') if obj.created_at else ""
 
     def get_fechaResolucion(self, obj):
-        if obj.fecha_resolucion:
-            return obj.fecha_resolucion.strftime('%Y-%m-%d %H:%M:%S')
-        return ""
+        return obj.fecha_resolucion.strftime('%Y-%m-%d %H:%M:%S') if obj.fecha_resolucion else ""
 
     def get_fechaAprobacion(self, obj):
-        if obj.fecha_aprobacion:
-            return obj.fecha_aprobacion.strftime('%Y-%m-%d %H:%M:%S')
-        return ""
+        return obj.fecha_aprobacion.strftime('%Y-%m-%d %H:%M:%S') if obj.fecha_aprobacion else ""
 
     def get_cabFechaAprobacion(self, obj):
-        if obj.cab_fecha_aprobacion:
-            return obj.cab_fecha_aprobacion.strftime('%Y-%m-%d %H:%M:%S')
-        return ""
+        return obj.cab_fecha_aprobacion.strftime('%Y-%m-%d %H:%M:%S') if obj.cab_fecha_aprobacion else ""
 
 
 class TicketCreateSerializer(serializers.ModelSerializer):
@@ -94,8 +88,13 @@ class TicketCreateSerializer(serializers.ModelSerializer):
             'solicitante_nombre', 'solicitante_email', 'solicitante_rol',
             'asignado_a', 'kdb_codigo',
             'area_cambio', 'tipo_cambio', 'impacto_riesgo',
-            'ventana_mantenimiento', 'plan_rollback'
+            'ventana_mantenimiento', 'plan_rollback',
         ]
+        extra_kwargs = {
+            'solicitante_nombre': {'required': False, 'allow_blank': True},
+            'solicitante_email': {'required': False, 'allow_blank': True},
+            'solicitante_rol': {'required': False, 'allow_blank': True},
+        }
 
 
 class TicketAprobarSerializer(serializers.Serializer):
@@ -108,7 +107,7 @@ class TicketCabAprobarSerializer(serializers.Serializer):
 
 
 class TicketResolverSerializer(serializers.Serializer):
-    resolucion_tecnica = serializers.CharField(required=True)
+    resolucion_tecnica = serializers.CharField(required=True, min_length=3)
     asignado_a = serializers.CharField(max_length=150, required=False, allow_blank=True)
     github_url = serializers.URLField(required=False, allow_blank=True)
     jira_key = serializers.CharField(max_length=50, required=False, allow_blank=True)
@@ -135,7 +134,7 @@ class KdbArticleSerializer(serializers.ModelSerializer):
             'jira_ref', 'jiraRef', 'activo',
             'veces_utilizado', 'vecesUtilizado',
             'tickets_vinculados', 'ticketsVinculados',
-            'created_at', 'updated_at'
+            'created_at', 'updated_at',
         ]
         extra_kwargs = {
             'causa_raiz': {'required': False},
@@ -150,6 +149,16 @@ class KdbArticleSerializer(serializers.ModelSerializer):
         if not validated_data.get('tiempo_estimado'):
             validated_data['tiempo_estimado'] = '< 5 min'
         return super().create(validated_data)
+
+
+class MonitoringPolicySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MonitoringPolicy
+        fields = [
+            'id', 'codigo', 'metrica', 'componente', 'unidad',
+            'umbral_info_max', 'umbral_warning_max', 'umbral_error_max',
+            'intervalo_seg', 'activo', 'updated_at',
+        ]
 
 
 class MonitoringEventSerializer(serializers.ModelSerializer):
@@ -182,21 +191,30 @@ class MonitoringEventSerializer(serializers.ModelSerializer):
             'tiempo_respuesta_max', 'tiempoRespuestaMax',
             'estado', 'estadoDisplay',
             'ticket_vinculado', 'ticket_codigo', 'ticketCodigo',
-            'fechaDeteccion', 'created_at', 'updated_at'
+            'fechaDeteccion', 'created_at', 'updated_at',
         ]
 
     def get_fechaDeteccion(self, obj):
-        if obj.created_at:
-            return obj.created_at.strftime('%Y-%m-%d %H:%M:%S')
-        return ""
+        return obj.created_at.strftime('%Y-%m-%d %H:%M:%S') if obj.created_at else ""
 
 
-class MonitoringEvaluateSerializer(serializers.Serializer):
-    componente = serializers.ChoiceField(choices=MonitoringEvent.Componente.choices)
-    metrica = serializers.CharField(max_length=100)
-    valor_numerico = serializers.FloatField()
-    unidad = serializers.CharField(max_length=20, required=False, default='%')
-    proceso_negocio = serializers.CharField(max_length=120, required=False, default='Operación General Spa')
-    descripcion = serializers.CharField(required=False, allow_blank=True, default='')
+class CriticalServiceConfigSerializer(serializers.ModelSerializer):
+    criticidadDisplay = serializers.CharField(source='get_criticidad_display', read_only=True)
+    tipoSondaDisplay = serializers.CharField(source='get_tipo_sonda_display', read_only=True)
+
+    class Meta:
+        model = CriticalServiceConfig
+        fields = [
+            'id', 'codigo', 'nombre', 'criticidad', 'criticidadDisplay',
+            'rto_objetivo_min', 'rpo_objetivo_min', 'estrategia_ha',
+            'tipo_sonda', 'tipoSondaDisplay', 'target_url', 'orden', 'activo', 'updated_at',
+        ]
 
 
+class DrpProtocolStepSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = DrpProtocolStep
+        fields = [
+            'id', 'codigo', 'escenario', 'tipo', 'responsable',
+            'accion_protocolo', 'tiempo_maximo', 'paso_runbook', 'orden', 'activo', 'updated_at',
+        ]

@@ -43,12 +43,15 @@ export const AdminLayout: React.FC = () => {
   // Monitoreo de solicitudes pendientes de aprobación (Service Desk)
   React.useEffect(() => {
     const updateCount = async () => {
-      await TicketStore.syncWithBackend();
-      const tickets = TicketStore.getTickets();
-      const count = tickets.filter(
-        (t) => t.estado === 'PENDIENTE_APROBACION' || (t.tipo === 'SOLICITUD_ACCESO' && !t.aprobadoPorGerencia)
-      ).length;
-      setPendingCount(count);
+      try {
+        const tickets = await TicketStore.syncWithBackend();
+        const count = tickets.filter(
+          (t) => t.estado === 'PENDIENTE_APROBACION' || (t.tipo === 'SOLICITUD_ACCESO' && !t.aprobadoPorGerencia)
+        ).length;
+        setPendingCount(count);
+      } catch {
+        setPendingCount(0);
+      }
     };
 
     updateCount();

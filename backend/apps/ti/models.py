@@ -1,6 +1,6 @@
+from datetime import timedelta
 from django.db import models
 from django.utils import timezone
-from datetime import timedelta
 
 
 class Ticket(models.Model):
@@ -12,9 +12,9 @@ class Ticket(models.Model):
         SOLICITUD_CAMBIO = 'SOLICITUD_CAMBIO', 'Control de Cambios (RFC)'
 
     class AreaCambio(models.TextChoices):
-        INFRAESTRUCTURA = 'INFRAESTRUCTURA', 'Infraestructura (Redes, Switch, Router, Servidores, Azure)'
+        INFRAESTRUCTURA = 'INFRAESTRUCTURA', 'Infraestructura (Redes, Switch, Router, Servidores, Cloud)'
         APLICACIONES = 'APLICACIONES', 'Aplicaciones y BD (Código, Pasarela de Pagos, Migraciones)'
-        DOCUMENTACION = 'DOCUMENTACION', 'Documentación (Manuales de Contingencia, Topología, C4)'
+        DOCUMENTACION = 'DOCUMENTACION', 'Documentación (Manuales de Contingencia, Topología)'
         CALENDARIO = 'CALENDARIO', 'Calendario (Change Freeze, Ventanas de Mantenimiento)'
 
     class TipoCambio(models.TextChoices):
@@ -47,41 +47,33 @@ class Ticket(models.Model):
     asunto = models.CharField('Asunto', max_length=255)
     descripcion = models.TextField('Descripción Detallada')
 
-    # Dimensiones de Control de Cambios ITIL v4 (Semana 11)
     area_cambio = models.CharField('Área de Cambio', max_length=30, choices=AreaCambio.choices, blank=True, null=True)
-    tipo_cambio = models.CharField('Tipo de Cambio ITIL', max_length=20, choices=TipoCambio.choices, default=TipoCambio.NORMAL, blank=True, null=True)
+    tipo_cambio = models.CharField('Tipo de Cambio', max_length=20, choices=TipoCambio.choices, default=TipoCambio.NORMAL, blank=True, null=True)
     impacto_riesgo = models.CharField('Impacto y Riesgo', max_length=10, choices=ImpactoRiesgo.choices, default=ImpactoRiesgo.MEDIO, blank=True, null=True)
     ventana_mantenimiento = models.CharField('Ventana de Mantenimiento', max_length=150, blank=True, default='')
-    plan_rollback = models.TextField('Plan de Rollback (< 5-10 min)', blank=True, default='')
+    plan_rollback = models.TextField('Plan de Rollback', blank=True, default='')
 
-    # Gobernanza Comité CAB (Change Advisory Board)
     cab_aprobado_por = models.CharField('Aprobador CAB', max_length=150, blank=True, default='')
     cab_acta_numero = models.CharField('N° Acta de Aprobación CAB', max_length=60, blank=True, default='')
     cab_fecha_aprobacion = models.DateTimeField('Fecha Aprobación CAB', null=True, blank=True)
 
-    # Solicitante
-    solicitante_nombre = models.CharField('Nombre del Solicitante', max_length=150, default='Usuario Sumaq')
-    solicitante_email = models.EmailField('Email del Solicitante', default='usuario@sumaqspa.pe')
-    solicitante_rol = models.CharField('Rol del Solicitante', max_length=50, default='TERAPEUTA')
+    solicitante_nombre = models.CharField('Nombre del Solicitante', max_length=150, default='')
+    solicitante_email = models.EmailField('Email del Solicitante', blank=True, default='')
+    solicitante_rol = models.CharField('Rol del Solicitante', max_length=50, blank=True, default='')
 
-    # SLAs
     sla_horas = models.PositiveIntegerField('SLA en Horas', default=24)
     sla_fecha_limite = models.DateTimeField('Fecha y Hora Límite SLA', null=True, blank=True)
 
-    # Estado y Especialista
     estado = models.CharField('Estado', max_length=35, choices=Estado.choices, default=Estado.ABIERTO)
     asignado_a = models.CharField('Especialista Asignado', max_length=150, blank=True, default='')
 
-    # Aprobación de Gerencia / Dueño (Principio ITIL de Segregación de Funciones)
     aprobado_por_gerencia = models.BooleanField('Aprobado por Gerencia', default=False)
     aprobador_nombre = models.CharField('Gerente Aprobador', max_length=150, blank=True, default='')
     fecha_aprobacion = models.DateTimeField('Fecha de Aprobación', null=True, blank=True)
 
-    # Dictamen y Resolución
     resolucion_tecnica = models.TextField('Resolución Técnica / Dictamen', blank=True, default='')
     fecha_resolucion = models.DateTimeField('Fecha de Resolución', null=True, blank=True)
 
-    # Enlaces de Integración Externa
     jira_key = models.CharField('Clave Jira Cloud', max_length=50, blank=True, default='')
     jira_url = models.URLField('URL Jira Cloud', blank=True, default='')
     github_url = models.URLField('URL GitHub RFC/PR', blank=True, default='')
@@ -104,7 +96,7 @@ class Ticket(models.Model):
         year = timezone.now().year
         base = f"{prefix}-{year}-"
         existentes = cls.objects.filter(codigo__startswith=base).values_list('codigo', flat=True)
-        max_num = 9
+        max_num = 0
         for cod in existentes:
             suf = cod.replace(base, '').split('-')[0]
             if suf.isdigit():
@@ -114,22 +106,39 @@ class Ticket(models.Model):
             nuevo += 1
         return f"{base}{nuevo:04d}"
 
-    def save(self, *args, **kwargs):
-        # Implementación: sla
-        # Asignar SLA automáticamente si no está definido
-        if not self.sla_horas or self.sla_horas <= 0:
-            if self.prioridad == self.Prioridad.P1_CRITICA:
-                self.sla_horas = 2
-            elif self.prioridad == self.Prioridad.P2_ALTA:
-                self.sla_horas = 8
-            elif self.prioridad == self.Prioridad.P3_MEDIA:
-                self.sla_horas = 24
-            elif self.prioridad == self.Prioridad.P4_BAJA:
-                self.sla_horas = 48
+    @classmethod
+    def generar_siguiente_acta_cab(cls) -> str:
+        year = timezone.now().year
+        base = f"ACTA-CAB-{year}-"
+        existentes = cls.objects.filter(cab_acta_numero__startswith=base).values_list('cab_acta_numero', flat=True)
+        max_num = 0
+        for acta in existentes:
+            suf = acta.replace(base, '').split('-')[0]
+            if suf.isdigit():
+                max_num = max(max_num, int(suf))
+        return f"{base}{max_num + 1:04d}"
 
-        # Implementación: polp
-        # Si es solicitud de acceso o de cambio y no ha sido aprobada, marcar pendiente de aprobación
-        if self.tipo in (self.Tipo.SOLICITUD_ACCESO, self.Tipo.SOLICITUD_CAMBIO) and not self.aprobado_por_gerencia and not self.cab_aprobado_por and self.estado == self.Estado.ABIERTO:
+    def save(self, *args, **kwargs):
+        sla_map = {
+            self.Prioridad.P1_CRITICA: 2,
+            self.Prioridad.P2_ALTA: 8,
+            self.Prioridad.P3_MEDIA: 24,
+            self.Prioridad.P4_BAJA: 48,
+        }
+        if self._state.adding:
+            if not self.sla_horas or self.sla_horas <= 0 or (
+                self.sla_horas == 24 and self.prioridad != self.Prioridad.P3_MEDIA
+            ):
+                self.sla_horas = sla_map.get(self.prioridad, 24)
+        elif not self.sla_horas or self.sla_horas <= 0:
+            self.sla_horas = sla_map.get(self.prioridad, 24)
+
+        if (
+            self.tipo in (self.Tipo.SOLICITUD_ACCESO, self.Tipo.SOLICITUD_CAMBIO)
+            and not self.aprobado_por_gerencia
+            and not self.cab_aprobado_por
+            and self.estado == self.Estado.ABIERTO
+        ):
             self.estado = self.Estado.PENDIENTE_APROBACION
 
         if not self.sla_fecha_limite:
@@ -201,6 +210,28 @@ class KdbArticle(models.Model):
         return list(Ticket.objects.filter(kdb_codigo=self.codigo).order_by('-created_at').values_list('codigo', flat=True))
 
 
+class MonitoringPolicy(models.Model):
+    codigo = models.CharField('Código Política', max_length=40, unique=True, db_index=True)
+    metrica = models.CharField('Métrica Monitoreada', max_length=120)
+    componente = models.CharField('Componente', max_length=120)
+    unidad = models.CharField('Unidad', max_length=20, default='%')
+    umbral_info_max = models.FloatField('Umbral Máximo Info', default=75.0)
+    umbral_warning_max = models.FloatField('Umbral Máximo Warning', default=85.0)
+    umbral_error_max = models.FloatField('Umbral Máximo Error', default=95.0)
+    intervalo_seg = models.PositiveIntegerField('Intervalo de Muestreo (seg)', default=30)
+    activo = models.BooleanField('Activa', default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'ti_politicas_monitoreo'
+        verbose_name = 'Política de Monitoreo'
+        verbose_name_plural = 'Políticas de Monitoreo'
+        ordering = ['id']
+
+    def __str__(self):
+        return f"{self.codigo} - {self.metrica}"
+
+
 class MonitoringEvent(models.Model):
     class Nivel(models.TextChoices):
         INFO = 'INFO', 'Informativo'
@@ -240,7 +271,7 @@ class MonitoringEvent(models.Model):
     metrica = models.CharField('Métrica Evaluada', max_length=100)
     valor_registrado = models.CharField('Valor Registrado', max_length=60)
     valor_numerico = models.FloatField('Valor Numérico', default=0.0)
-    umbral_referencia = models.CharField('Umbral de Referencia', max_length=120, default='Info: 60-75% | Warning: 75-85% | Error: 85-95% | Crítico: >95%')
+    umbral_referencia = models.CharField('Umbral de Referencia', max_length=150, default='')
     descripcion = models.TextField('Descripción del Evento')
     proceso_negocio = models.CharField('Proceso de Negocio Afectado', max_length=120, default='Operación General Spa')
 
@@ -250,7 +281,7 @@ class MonitoringEvent(models.Model):
     urgencia = models.CharField('Urgencia', max_length=20, choices=NivelUrgencia.choices, default=NivelUrgencia.BAJA)
     prioridad_asignada = models.CharField('Prioridad Asignada', max_length=20, blank=True, default='N/A')
 
-    responsable = models.CharField('Rol Responsable', max_length=150, default='Monitoreo Automatizado TI')
+    responsable = models.CharField('Rol Responsable', max_length=150, default='Sistema de Monitoreo TI')
     accion_respuesta = models.TextField('Acción de Respuesta', blank=True, default='')
     tiempo_respuesta_max = models.CharField('Tiempo Máximo de Respuesta', max_length=40, default='15 min')
     estado = models.CharField('Estado del Evento', max_length=30, choices=Estado.choices, default=Estado.ACTIVO)
@@ -261,7 +292,7 @@ class MonitoringEvent(models.Model):
         null=True,
         blank=True,
         related_name='eventos_monitoreo',
-        verbose_name='Ticket de Incidente Vinculado'
+        verbose_name='Ticket de Incidente Vinculado',
     )
     ticket_codigo = models.CharField('Código de Ticket Vinculado', max_length=40, blank=True, default='')
 
@@ -319,6 +350,86 @@ class MonitoringEvent(models.Model):
         super().save(*args, **kwargs)
 
 
+class CriticalServiceConfig(models.Model):
+    class Criticidad(models.TextChoices):
+        CRITICA = 'CRITICA', 'Crítica'
+        ALTA = 'ALTA', 'Alta'
+        MEDIA = 'MEDIA', 'Media'
+
+    class TipoSonda(models.TextChoices):
+        MYSQL_MASTER = 'MYSQL_MASTER', 'Sonda SQL Master'
+        MYSQL_REPLICA = 'MYSQL_REPLICA', 'Sonda SQL Réplica'
+        REDIS = 'REDIS', 'Sonda Redis PING + AOF'
+        HTTP_API = 'HTTP_API', 'Sonda Endpoint Interno Django'
+        HTTP_URL = 'HTTP_URL', 'Sonda HTTP Externa / Frontend'
+
+    codigo = models.CharField('Código Servicio', max_length=40, unique=True, db_index=True)
+    nombre = models.CharField('Nombre del Servicio', max_length=140)
+    criticidad = models.CharField('Criticidad', max_length=20, choices=Criticidad.choices, default=Criticidad.ALTA)
+    rto_objetivo_min = models.PositiveIntegerField('RTO Objetivo (min)', default=60)
+    rpo_objetivo_min = models.PositiveIntegerField('RPO Objetivo (min)', default=15)
+    estrategia_ha = models.TextField('Estrategia de Alta Disponibilidad')
+    tipo_sonda = models.CharField('Tipo de Sonda Real', max_length=30, choices=TipoSonda.choices)
+    target_url = models.CharField('Ruta o URL de Sonda', max_length=255, blank=True, default='')
+    orden = models.PositiveIntegerField('Orden', default=1)
+    activo = models.BooleanField('Activo', default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'ti_servicios_criticos'
+        verbose_name = 'Servicio Crítico'
+        verbose_name_plural = 'Servicios Críticos'
+        ordering = ['orden', 'id']
+
+    def __str__(self):
+        return f"[{self.codigo}] {self.nombre}"
+
+
+class ServiceHealthCheck(models.Model):
+    class Estado(models.TextChoices):
+        ONLINE = 'ONLINE', 'Online'
+        DEGRADADO = 'DEGRADADO', 'Degradado'
+        FAILOVER_REPLICA = 'FAILOVER_REPLICA', 'Failover en Réplica'
+        CAIDO = 'CAIDO', 'Caído'
+        NO_CONFIGURADO = 'NO_CONFIGURADO', 'No Configurado'
+
+    servicio = models.ForeignKey(
+        CriticalServiceConfig,
+        on_delete=models.CASCADE,
+        related_name='chequeos',
+    )
+    online = models.BooleanField('Respondió OK', default=False)
+    estado_reportado = models.CharField('Estado Medido', max_length=25, choices=Estado.choices, default=Estado.CAIDO)
+    latencia_ms = models.FloatField('Latencia Medida (ms)', null=True, blank=True)
+    detalle = models.CharField('Detalle de Sonda', max_length=255, blank=True, default='')
+    checked_at = models.DateTimeField('Fecha de Medición', default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = 'ti_chequeos_salud'
+        verbose_name = 'Chequeo de Salud de Servicio'
+        verbose_name_plural = 'Chequeos de Salud de Servicios'
+        ordering = ['-checked_at', '-id']
+
+
+class DrpProtocolStep(models.Model):
+    codigo = models.CharField('Código Protocolo', max_length=40, unique=True, db_index=True)
+    escenario = models.CharField('Escenario de Contingencia', max_length=160)
+    tipo = models.CharField('Categoría', max_length=80)
+    responsable = models.CharField('Rol Responsable', max_length=120)
+    accion_protocolo = models.TextField('Acción de Respuesta')
+    tiempo_maximo = models.CharField('Tiempo Máximo Objetivo', max_length=60)
+    paso_runbook = models.TextField('Paso del Procedimiento de Recuperación', blank=True, default='')
+    orden = models.PositiveIntegerField('Orden', default=1)
+    activo = models.BooleanField('Activo', default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'ti_drp_protocolos'
+        verbose_name = 'Protocolo de Contingencia DRP'
+        verbose_name_plural = 'Protocolos de Contingencia DRP'
+        ordering = ['orden', 'id']
+
+
 class ContinuityBackupRecord(models.Model):
     class Tipo(models.TextChoices):
         COMPLETO = 'COMPLETO', 'Completo (Full)'
@@ -327,20 +438,36 @@ class ContinuityBackupRecord(models.Model):
 
     class Estado(models.TextChoices):
         VERIFICADO = 'VERIFICADO', 'Verificado (SHA-256)'
-        RESTAURADO_OK = 'RESTAURADO_OK', 'Restore Validado (Dry-Run)'
+        RESTAURADO_OK = 'RESTAURADO_OK', 'Restauración Validada'
         FALLIDO = 'FALLIDO', 'Fallido'
 
     codigo = models.CharField('Código Respaldo', max_length=40, unique=True, db_index=True)
     tipo = models.CharField('Tipo de Respaldo', max_length=20, choices=Tipo.choices, default=Tipo.COMPLETO)
-    recurso = models.CharField('Recurso Respaldado', max_length=100, default='Base de Datos MySQL')
+    recurso = models.CharField('Recurso Respaldado', max_length=100, default='Base de Datos SUMAQ')
+    base_backup = models.ForeignKey(
+        'self',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='incrementales',
+        verbose_name='Respaldo Base (para Incrementales)',
+    )
     archivo_nombre = models.CharField('Archivo', max_length=180)
     archivo_ruta = models.CharField('Ruta Local Primaria', max_length=255)
+    ruta_secundaria = models.CharField('Ruta Medio Secundario', max_length=255, blank=True, default='')
+    ruta_offsite = models.CharField('Ruta / Destino Off-site', max_length=255, blank=True, default='')
     tamano_bytes = models.BigIntegerField('Tamaño (Bytes)', default=0)
+    registros_respaldados = models.PositiveIntegerField('Registros Respaldados', default=0)
     checksum_sha256 = models.CharField('Checksum SHA-256', max_length=64)
-    cifrado = models.BooleanField('Cifrado / Protegido', default=True)
-    copia_local = models.BooleanField('Copia 1: Almacenamiento Local', default=True)
-    copia_medio_secundario = models.BooleanField('Copia 2: Medio Secundario', default=True)
-    copia_externa_offsite = models.BooleanField('Copia 3: Sitio Externo / Cloud', default=True)
+    cifrado = models.BooleanField('Cifrado AES/Fernet', default=True)
+    algoritmo_cifrado = models.CharField('Algoritmo de Cifrado', max_length=60, default='Fernet (AES-128-CBC + HMAC-SHA256)')
+    copia_local = models.BooleanField('Copia 1: Almacenamiento Local', default=False)
+    copia_medio_secundario = models.BooleanField('Copia 2: Medio Secundario', default=False)
+    copia_externa_offsite = models.BooleanField('Copia 3: Destino Off-site', default=False)
+    medio_secundario_distinto = models.BooleanField('Medio 2 en Volumen/Disco Distinto', default=False)
+    offsite_externo_real = models.BooleanField('Copia 3 en Almacenamiento Externo Real', default=False)
+    binlog_file = models.CharField('Archivo Binlog MySQL', max_length=120, blank=True, default='')
+    binlog_position = models.BigIntegerField('Posición Binlog MySQL', null=True, blank=True)
     estado = models.CharField('Estado', max_length=20, choices=Estado.choices, default=Estado.VERIFICADO)
     rpo_minutos = models.IntegerField('RPO Aplicado (min)', default=15)
     rto_minutos = models.IntegerField('RTO Objetivo (min)', default=60)
@@ -371,30 +498,31 @@ class ContinuityBackupRecord(models.Model):
 
 class DrpDrillEvent(models.Model):
     class Escenario(models.TextChoices):
-        CORTE_ENERGIA = 'CORTE_ENERGIA', 'Corte Eléctrico / Sitio Alterno'
-        CAIDA_RED = 'CAIDA_RED', 'Corte de Internet / Cola Offline'
-        FALLA_MASTER_BD = 'FALLA_MASTER_BD', 'Caída Nodo Master / Failover Réplica'
-        RESTAURACION_BACKUP = 'RESTAURACION_BACKUP', 'Validación de Restauración (Dry-Run)'
+        CORTE_ENERGIA = 'CORTE_ENERGIA', 'Persistencia Redis AOF y Salud de Servicios'
+        CAIDA_RED = 'CAIDA_RED', 'Prueba Real de Idempotencia / Cola Offline'
+        FALLA_MASTER_BD = 'FALLA_MASTER_BD', 'Prueba Real de Lectura en Réplica / Failover'
+        RESTAURACION_BACKUP = 'RESTAURACION_BACKUP', 'Prueba Real de Restauración BD (Crear -> Borrar -> Restaurar)'
 
     class Estado(models.TextChoices):
-        EXITOSO = 'EXITOSO', 'Exitoso (Dentro de RTO/RPO)'
-        DEGRADADO = 'DEGRADADO', 'Operación en Modo Contingencia'
+        EXITOSO = 'EXITOSO', 'Exitoso'
+        DEGRADADO = 'DEGRADADO', 'Degradado'
         FALLIDO = 'FALLIDO', 'Fallido'
 
     codigo = models.CharField('Código DRP', max_length=40, unique=True, db_index=True)
     escenario = models.CharField('Escenario de Contingencia', max_length=40, choices=Escenario.choices)
     estado = models.CharField('Resultado', max_length=20, choices=Estado.choices, default=Estado.EXITOSO)
-    tiempo_recuperacion_seg = models.FloatField('Tiempo de Recuperación (seg)', default=1.2)
+    tiempo_recuperacion_seg = models.FloatField('Tiempo Medido (seg)', default=0.0)
     rto_objetivo_min = models.IntegerField('RTO Objetivo (min)', default=60)
     rpo_objetivo_min = models.IntegerField('RPO Objetivo (min)', default=15)
     detalle_ejecucion = models.TextField('Detalle Técnico de Validación')
-    responsable = models.CharField('Responsable', max_length=120, default='Equipo TI SUMAQ')
+    evidencia_json = models.JSONField('Evidencia Técnica Verificable', default=dict, blank=True)
+    responsable = models.CharField('Responsable', max_length=120, default='')
     created_at = models.DateTimeField('Fecha de Ejecución', default=timezone.now)
 
     class Meta:
         db_table = 'ti_drp_simulacros'
-        verbose_name = 'Simulacro / Prueba DRP'
-        verbose_name_plural = 'Simulacros / Pruebas DRP'
+        verbose_name = 'Prueba / Simulacro DRP'
+        verbose_name_plural = 'Pruebas / Simulacros DRP'
         ordering = ['-created_at', '-id']
 
     @classmethod
@@ -411,5 +539,3 @@ class DrpDrillEvent(models.Model):
         while cls.objects.filter(codigo=f"{base}{nuevo:04d}").exists():
             nuevo += 1
         return f"{base}{nuevo:04d}"
-
-

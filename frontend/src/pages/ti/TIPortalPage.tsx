@@ -8,7 +8,7 @@ import {
   TicketPriority,
   TicketStatus,
   TicketType,
-  JiraConfig,
+  JiraServerConfigStatus,
   AreaCambio,
   TipoCambio,
   ITILDashboardMetrics,
@@ -106,26 +106,40 @@ export const TIPortalPage: React.FC = () => {
     setContinuityMessage(null);
     try {
       const res = await TicketStore.runContinuityBackup(tipo);
-      if (res?.success) {
-        setContinuityMessage(`Respaldo 3-2-1 (${res.respaldo.codigo}) generado y cifrado. SHA-256: ${res.respaldo.checksum_sha256.substring(0, 16)}...`);
+      if (res?.success && res.respaldo) {
+        const b = res.respaldo;
+        setContinuityMessage(
+          `Respaldo ${b.tipo} (${b.codigo}) generado: ${b.registros_respaldados} registros (${b.tamano_kb} KB), Fernet + SHA-256 ${b.checksum_sha256.substring(0, 14)}...`
+        );
         await fetchContinuity();
       }
+    } catch (err: any) {
+      setContinuityMessage(`Error generando respaldo: ${err?.response?.data?.detail || err?.message || 'Error de conexión'}`);
     } finally {
       setIsRunningBackup(false);
     }
   };
 
-  const handleVerifyRestore = async (backupId?: number) => {
+  const handleVerifyRestore = async (backupId?: number, applyRestore: boolean = false) => {
+    if (applyRestore && !window.confirm('¿Confirma aplicar la restauración real de este respaldo cifrado sobre la base de datos?')) {
+      return;
+    }
     setIsRunningBackup(true);
     setContinuityMessage(null);
     try {
-      const res = await TicketStore.verifyContinuityRestore(backupId);
+      const res = await TicketStore.verifyContinuityRestore(backupId, applyRestore);
       if (res?.success) {
-        setContinuityMessage(`Validación SHA-256 y Dry-Run Restore exitosos sobre ${res.codigo}: ${res.registros_validados} registros verificados en ${res.tiempo_seg}s.`);
+        setContinuityMessage(
+          applyRestore
+            ? `Restauración real aplicada desde ${res.codigo}: ${res.registros_restaurados} registros guardados en BD en ${res.tiempo_seg}s.`
+            : `Integridad SHA-256 y descifrado Fernet verificados sobre ${res.codigo}: ${res.registros_validados} registros válidos en ${res.tiempo_seg}s.`
+        );
       } else {
-        setContinuityMessage(`Error verificando respaldo: ${res?.error || 'Revisión requerida'}`);
+        setContinuityMessage(`Error en respaldo: ${res?.error || 'Fallo de validación'}`);
       }
       await fetchContinuity();
+    } catch (err: any) {
+      setContinuityMessage(`Error ejecutando validación/restauración: ${err?.response?.data?.error || err?.message || 'Error'}`);
     } finally {
       setIsRunningBackup(false);
     }
@@ -135,11 +149,15 @@ export const TIPortalPage: React.FC = () => {
     setIsRunningBackup(true);
     setContinuityMessage(null);
     try {
-      const res = await TicketStore.simulateDrpDrill(escenario, user?.nombre_completo || 'Guardia TI SUMAQ');
+      const res = await TicketStore.simulateDrpDrill(escenario);
       if (res?.drill) {
-        setContinuityMessage(`Simulacro ${res.drill.codigo} (${res.drill.escenarioDisplay}) completado en ${res.drill.tiempo_recuperacion_seg}s.`);
+        setContinuityMessage(
+          `Prueba ${res.drill.codigo} (${res.drill.escenarioDisplay}) -> ${res.drill.estado} en ${res.drill.tiempo_recuperacion_seg}s: ${res.drill.detalle_ejecucion}`
+        );
       }
       await Promise.all([fetchContinuity(), fetchMonitoring()]);
+    } catch (err: any) {
+      setContinuityMessage(`Error ejecutando prueba DRP: ${err?.response?.data?.error || err?.message || 'Error'}`);
     } finally {
       setIsRunningBackup(false);
     }
@@ -174,28 +192,28 @@ export const TIPortalPage: React.FC = () => {
   const [newTicketModulo, setNewTicketModulo] = useState<string>('Base de Datos MySQL');
   const [newTicketAsunto, setNewTicketAsunto] = useState<string>('');
   const [newTicketDescripcion, setNewTicketDescripcion] = useState<string>('');
-  const [newTicketSolicitante, setNewTicketSolicitante] = useState<string>('Ing. Anthony Luque (Soporte TI)');
+  const [newTicketSolicitante, setNewTicketSolicitante] = useState<string>('');
   const [newTicketAreaCambio, setNewTicketAreaCambio] = useState<AreaCambio>('INFRAESTRUCTURA');
   const [newTicketTipoCambio, setNewTicketTipoCambio] = useState<TipoCambio>('NORMAL');
   const [newTicketRiesgo, setNewTicketRiesgo] = useState<'BAJO' | 'MEDIO' | 'ALTO'>('MEDIO');
-  const [newTicketVentana, setNewTicketVentana] = useState<string>('Martes 02:00 AM - 04:00 AM');
-  const [newTicketRollback, setNewTicketRollback] = useState<string>('Reversión a configuración previa en < 10 min');
+  const [newTicketVentana, setNewTicketVentana] = useState<string>('');
+  const [newTicketRollback, setNewTicketRollback] = useState<string>('');
   const [isCreatingTicket, setIsCreatingTicket] = useState<boolean>(false);
 
   // Estados para Modal de Dictamen / Aprobación del Comité CAB
   const [cabModalTicket, setCabModalTicket] = useState<Ticket | null>(null);
-  const [cabAprobadorInput, setCabAprobadorInput] = useState<string>('MBA Mg. Ing. René Alonso Nieto Valencia (CAB Chair)');
+  const [cabAprobadorInput, setCabAprobadorInput] = useState<string>('');
   const [cabActaInput, setCabActaInput] = useState<string>('');
   const [cabSuccessMessage, setCabSuccessMessage] = useState<string | null>(null);
 
-  // Jira Cloud Integration Modal States
-  const [jiraConfig, setJiraConfig] = useState<JiraConfig>(TicketStore.getJiraConfig());
+  // Estado de Jira Cloud en servidor (nunca se almacenan tokens en el navegador)
+  const [jiraConfig, setJiraConfig] = useState<JiraServerConfigStatus>({
+    configured: false,
+    domain: '',
+    email: '',
+    project_key: '',
+  });
   const [isJiraModalOpen, setIsJiraModalOpen] = useState<boolean>(false);
-  const [formJiraDomain, setFormJiraDomain] = useState<string>(jiraConfig.domain || '');
-  const [formJiraEmail, setFormJiraEmail] = useState<string>(jiraConfig.email || '');
-  const [formJiraToken, setFormJiraToken] = useState<string>(jiraConfig.apiToken || '');
-  const [formJiraProject, setFormJiraProject] = useState<string>(jiraConfig.projectKey || 'KAN');
-  const [formJiraEnabled, setFormJiraEnabled] = useState<boolean>(jiraConfig.enabled);
   const [jiraTestMessage, setJiraTestMessage] = useState<string | null>(null);
 
   // Estados de Dashboard y Métricas ITIL v4
@@ -236,14 +254,8 @@ export const TIPortalPage: React.FC = () => {
   const [monFilterIncidente, setMonFilterIncidente] = useState<string>('TODOS');
   const [monSearchTerm, setMonSearchTerm] = useState<string>('');
 
-  // Formulario de Registro y Evaluación de Lecturas de Monitoreo
-  const [evalComponente, setEvalComponente] = useState<string>('MYSQL_MASTER');
-  const [evalMetrica, setEvalMetrica] = useState<string>('Uso de CPU del Servidor');
-  const [evalUnidad, setEvalUnidad] = useState<string>('%');
-  const [evalValor, setEvalValor] = useState<string>('78.5');
-  const [evalProceso, setEvalProceso] = useState<string>('Agendamiento y Disponibilidad de Terapeutas');
-  const [evalDescripcion, setEvalDescripcion] = useState<string>('');
-  const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
+  // Captura real de telemetría del servidor (CPU/RAM/Disco/BD)
+  const [isCapturingTelemetry, setIsCapturingTelemetry] = useState<boolean>(false);
   const [evalFeedback, setEvalFeedback] = useState<{ type: 'info' | 'warning' | 'critical'; message: string; ticketId?: string } | null>(null);
 
   const fetchMonitoring = async () => {
@@ -273,55 +285,37 @@ export const TIPortalPage: React.FC = () => {
     fetchMonitoring();
   }, [monFilterNivel, monFilterComponente, monFilterIncidente, monSearchTerm]);
 
-  const handleEvaluateMonitoring = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const numericVal = parseFloat(evalValor);
-    if (isNaN(numericVal)) return;
-
-    setIsEvaluating(true);
+  const handleCaptureLiveTelemetry = async () => {
+    setIsCapturingTelemetry(true);
     setEvalFeedback(null);
     try {
-      const res = await TicketStore.evaluateMonitoringReading({
-        componente: evalComponente,
-        metrica: evalMetrica,
-        valor_numerico: numericVal,
-        unidad: evalUnidad,
-        proceso_negocio: evalProceso,
-        descripcion: evalDescripcion
-      });
-
-      if (res.success && res.evento) {
-        const evt = res.evento;
-        const tId = res.ticket_generado?.id || evt.ticketCodigo || evt.ticket_codigo;
-        if (evt.generaIncidente || evt.genera_incidente) {
-          setEvalFeedback({
-            type: 'critical',
-            message: `Evento [${evt.codigo}] clasificado como ${evt.nivel}. Superó umbral de tolerancia y generó automáticamente el Ticket de Incidente ${tId}.`,
-            ticketId: tId
-          });
-        } else if (evt.nivel === 'WARNING') {
-          setEvalFeedback({
-            type: 'warning',
-            message: `Evento [${evt.codigo}] clasificado como ADVERTENCIA (${evt.valorRegistrado || evt.valor_registrado}). Acción preventiva asignada sin generar incidente.`
-          });
-        } else {
-          setEvalFeedback({
-            type: 'info',
-            message: `Evento [${evt.codigo}] registrado como INFORMATIVO (${evt.valorRegistrado || evt.valor_registrado}). Operación dentro del rango normal.`
-          });
-        }
-        setEvalDescripcion('');
+      const res = await TicketStore.captureLiveTelemetry();
+      if (res?.success) {
+        const firstTicket = res.tickets?.[0]?.id;
+        setEvalFeedback({
+          type: res.incidentes_generados > 0 ? 'critical' : 'info',
+          message:
+            res.incidentes_generados > 0
+              ? `Captura real completada: ${res.eventos_registrados} sondas registradas y ${res.incidentes_generados} incidente(s) generado(s) por superación de umbral.`
+              : `Captura real completada: ${res.eventos_registrados} sondas (CPU, RAM, Disco, BD) registradas dentro de parámetros normales.`,
+          ticketId: firstTicket,
+        });
         await Promise.all([fetchMonitoring(), loadData(false)]);
       }
+    } catch (err: any) {
+      setEvalFeedback({
+        type: 'warning',
+        message: `Error capturando telemetría real: ${err?.response?.data?.detail || err?.message || 'Error de conexión'}`,
+      });
     } finally {
-      setIsEvaluating(false);
+      setIsCapturingTelemetry(false);
     }
   };
 
   const handleMitigateEvent = async (evt: MonitoringEvent) => {
     const updated = await TicketStore.mitigateMonitoringEvent(evt.id, {
       estado: 'MITIGADO',
-      accion_respuesta: `${evt.accionRespuesta || evt.accion_respuesta} [Verificado y mitigado por Guardia TI]`
+      accion_respuesta: `${evt.accionRespuesta || evt.accion_respuesta || 'Evento revisado'} [Mitigado por ${user?.nombre_completo || user?.email || 'TI'}]`
     });
     if (updated) {
       await fetchMonitoring();
@@ -331,14 +325,13 @@ export const TIPortalPage: React.FC = () => {
   const fetchKDB = async () => {
     setIsLoadingKDB(true);
     try {
-      const data = await TicketStore.getKdbArticles({
-        search: kdbSearchTerm,
-        categoria: kdbSelectedCategory,
-        prioridad: kdbSelectedPriority
-      });
-      setKdbArticles(data);
-      if (data.length > 0 && !expandedKDBId) {
-        setExpandedKDBId(data[0].codigo);
+      const data = await TicketStore.getKdbArticles(kdbSelectedCategory, kdbSearchTerm);
+      const filtered = kdbSelectedPriority === 'TODOS'
+        ? data
+        : data.filter(a => String(a.prioridad) === kdbSelectedPriority);
+      setKdbArticles(filtered);
+      if (filtered.length > 0 && !expandedKDBId) {
+        setExpandedKDBId(filtered[0].codigo);
       }
     } catch (err) {
       console.warn('[TIPortal] Error cargando KDB:', err);
@@ -361,38 +354,27 @@ export const TIPortalPage: React.FC = () => {
   };
 
   const loadData = async (isManualClick: boolean = false) => {
-    // Protección contra bucle infinito o peticiones concurrentes
     if (isUpdatingRef.current) return;
     isUpdatingRef.current = true;
     setIsLoadingMetrics(true);
 
-    const startTime = Date.now();
-
     try {
-      // Carga en paralelo de tickets, métricas y telemetría de salud
-      const [list, metrics, health] = await Promise.all([
+      const [list, metrics, health, jStatus, contOv] = await Promise.all([
         TicketStore.syncWithBackend(),
-        TicketStore.getDashboardMetrics(),
-        TicketStore.getMonitoringHealth()
+        TicketStore.getMetrics(),
+        TicketStore.getMonitoringHealth(),
+        TicketStore.getJiraServerStatus().catch(() => ({ configured: false, domain: '', email: '', project_key: '' })),
+        TicketStore.getContinuityOverview(false).catch(() => null),
       ]);
 
       setTickets(list);
-      setJiraConfig(TicketStore.getJiraConfig());
-      if (metrics) {
-        setDashboardMetrics(metrics);
-      }
-      if (health) {
-        setMonitoringHealth(health);
-      }
+      setJiraConfig(jStatus);
+      if (metrics) setDashboardMetrics(metrics);
+      if (health) setMonitoringHealth(health);
+      if (contOv) setContinuityData(contOv);
 
       setLastSyncTime(new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-
-      // Si fue click manual, garantizar un feedback visible mínimo de 400ms
       if (isManualClick) {
-        const elapsed = Date.now() - startTime;
-        if (elapsed < 400) {
-          await new Promise(r => setTimeout(r, 400 - elapsed));
-        }
         setJustUpdated(true);
         setTimeout(() => setJustUpdated(false), 2000);
       }
@@ -492,12 +474,12 @@ export const TIPortalPage: React.FC = () => {
     setNewTicketModulo(defaultTipo === 'SOLICITUD_CAMBIO' ? 'Redes & Hardware' : 'Base de Datos MySQL');
     setNewTicketAsunto('');
     setNewTicketDescripcion('');
-    setNewTicketSolicitante(user?.nombre_completo || 'Ing. Anthony Luque (Soporte TI)');
+    setNewTicketSolicitante(user?.nombre_completo || user?.email || '');
     setNewTicketAreaCambio('INFRAESTRUCTURA');
     setNewTicketTipoCambio('NORMAL');
     setNewTicketRiesgo('MEDIO');
-    setNewTicketVentana('Martes 02:00 AM - 04:00 AM');
-    setNewTicketRollback('Reversión controlada a versión estable anterior en < 10 min');
+    setNewTicketVentana('');
+    setNewTicketRollback('');
     setIsNewTicketModalOpen(true);
   };
 
@@ -512,9 +494,9 @@ export const TIPortalPage: React.FC = () => {
         modulo: newTicketModulo,
         asunto: newTicketAsunto.trim(),
         descripcion: newTicketDescripcion.trim(),
-        solicitanteNombre: newTicketSolicitante.trim() || 'Soporte TI SUMAQ',
-        solicitanteEmail: user?.email || 'soporte.ti@sumaqspa.pe',
-        solicitanteRol: user?.rol || 'SOPORTE_TI',
+        solicitanteNombre: newTicketSolicitante.trim() || user?.nombre_completo || user?.email || '',
+        solicitanteEmail: user?.email || '',
+        solicitanteRol: user?.rol || '',
         areaCambio: newTicketTipo === 'SOLICITUD_CAMBIO' ? newTicketAreaCambio : undefined,
         tipoCambio: newTicketTipo === 'SOLICITUD_CAMBIO' ? newTicketTipoCambio : undefined,
         impactoRiesgo: newTicketTipo === 'SOLICITUD_CAMBIO' ? newTicketRiesgo : undefined,
@@ -529,17 +511,14 @@ export const TIPortalPage: React.FC = () => {
   };
 
   const handleApproveAccessTicket = async (t: Ticket) => {
-    const approver = user?.nombre_completo ? `${user.nombre_completo} (Gerente General)` : 'Rafael Ramirez (Gerente General)';
-    await TicketStore.approveTicket(t.id, approver);
+    await TicketStore.approveTicket(t.id, user?.nombre_completo || user?.email || '');
     await loadData();
   };
 
-  // Implementación: cab-modal
   const handleOpenCabModal = (t: Ticket) => {
     setCabModalTicket(t);
-    setCabAprobadorInput('MBA Mg. Ing. René Alonso Nieto Valencia (CAB Chair)');
-    const sufijo = t.id.split('-').pop() || '050';
-    setCabActaInput(`ACTA-CAB-2026-${sufijo}`);
+    setCabAprobadorInput(user?.nombre_completo || user?.email || '');
+    setCabActaInput('');
     setCabSuccessMessage(null);
   };
 
@@ -547,68 +526,41 @@ export const TIPortalPage: React.FC = () => {
     e.preventDefault();
     if (!cabModalTicket) return;
 
-    await TicketStore.approveCabTicket(cabModalTicket.id, cabAprobadorInput, cabActaInput);
-    setCabSuccessMessage(`¡Cambio ${cabModalTicket.id} APROBADO UNÁNIMEMENTE por el Comité CAB! Acta: ${cabActaInput}`);
-    setTimeout(() => {
-      setCabModalTicket(null);
-      setCabSuccessMessage(null);
-      loadData();
-    }, 1200);
+    const updated = await TicketStore.approveCabTicket(cabModalTicket.id, cabAprobadorInput, cabActaInput);
+    setCabSuccessMessage(
+      `Cambio ${cabModalTicket.id} aprobado por ${updated?.cabAprobador || cabAprobadorInput}. Acta: ${updated?.cabActa || cabActaInput || 'generada'}`
+    );
+    await loadData(false);
+    setCabModalTicket(null);
+    setCabSuccessMessage(null);
   };
 
-  const handleOpenJiraModal = () => {
-    const cfg = TicketStore.getJiraConfig();
-    setFormJiraDomain(cfg.domain || '');
-    setFormJiraEmail(cfg.email || '');
-    setFormJiraToken(cfg.apiToken || '');
-    setFormJiraProject(cfg.projectKey || 'KAN');
-    setFormJiraEnabled(cfg.enabled);
+  const handleOpenJiraModal = async () => {
     setJiraTestMessage(null);
     setIsJiraModalOpen(true);
-  };
-
-  const handleSaveJiraConfig = (e: React.FormEvent) => {
-    e.preventDefault();
-    const updatedCfg: JiraConfig = {
-      enabled: formJiraEnabled,
-      domain: formJiraDomain.trim(),
-      email: formJiraEmail.trim(),
-      apiToken: formJiraToken.trim(),
-      projectKey: formJiraProject.trim().toUpperCase() || 'KAN'
-    };
-    TicketStore.saveJiraConfig(updatedCfg);
-    setJiraConfig(updatedCfg);
-    setJiraTestMessage('¡Configuración de Jira Cloud guardada con éxito!');
-    setTimeout(() => {
-      setIsJiraModalOpen(false);
-      setJiraTestMessage(null);
-    }, 700);
+    try {
+      const st = await TicketStore.getJiraServerStatus();
+      setJiraConfig(st);
+    } catch {
+      // mantener estado previo
+    }
   };
 
   const handleTestJiraConnection = async () => {
-    if (!formJiraDomain || !formJiraToken) {
-      setJiraTestMessage('Credenciales pendientes. Ingrese el dominio y API Token de Atlassian para validar la conexión.');
-      return;
-    }
-    setJiraTestMessage('Conectando con Jira Cloud API v3...');
-    const res = await TicketStore.testJiraConnection({
-      enabled: formJiraEnabled,
-      domain: formJiraDomain,
-      email: formJiraEmail,
-      apiToken: formJiraToken,
-      projectKey: formJiraProject
-    });
+    setJiraTestMessage('Validando conexión en el servidor contra Jira Cloud API v3...');
+    const res = await TicketStore.testJiraConnection();
     if (res.success) {
       setJiraTestMessage('✓ ' + (res.message || 'Conexión verificada con Atlassian Jira Cloud'));
+      await loadData(false);
     } else {
-      setJiraTestMessage('✗ ' + (res.error || res.message || 'Error validando credenciales de Jira'));
+      setJiraTestMessage('✗ ' + (res.error || res.message || 'Error validando credenciales de Jira en servidor'));
     }
   };
 
   const openManageModal = (ticket: Ticket) => {
     setManagingTicket(ticket);
     setEditStatus(ticket.estado);
-    setEditAsignado(ticket.asignadoA || 'Anthony Luque (AL)');
+    setEditAsignado(ticket.asignadoA || user?.nombre_completo || '');
     setEditResolucion(ticket.resolucionTecnica || '');
     setEditGithubUrl(ticket.githubUrl || '');
     setEditJiraKey(ticket.jiraKey || '');
@@ -621,8 +573,9 @@ export const TIPortalPage: React.FC = () => {
     if (!managingTicket) return;
 
     if (editStatus === 'RESUELTO') {
+      if (!editResolucion.trim()) return;
       await TicketStore.resolveTicket(managingTicket.id, {
-        resolucionTecnica: editResolucion || 'Incidencia atendida y verificada por Soporte TI.',
+        resolucionTecnica: editResolucion.trim(),
         asignadoA: editAsignado,
         githubUrl: editGithubUrl,
         jiraKey: editJiraKey,
@@ -636,16 +589,13 @@ export const TIPortalPage: React.FC = () => {
         githubUrl: editGithubUrl,
         jiraKey: editJiraKey,
         kdbCodigo: editKdbCodigo,
-        jiraUrl: editJiraKey ? `${jiraConfig.domain || 'https://sumaq-dev.atlassian.net'}/browse/${editJiraKey}` : undefined
       });
     }
 
     setSaveSuccess(true);
     await Promise.all([loadData(false), fetchKDB()]);
-    setTimeout(() => {
-      setManagingTicket(null);
-      setSaveSuccess(false);
-    }, 500);
+    setManagingTicket(null);
+    setSaveSuccess(false);
   };
 
   // Clasificación de Colecciones
@@ -759,7 +709,7 @@ export const TIPortalPage: React.FC = () => {
       pendientes_aprobacion: tickets.filter(t => t.estado === 'PENDIENTE_APROBACION').length,
       aprobados: tickets.filter(t => t.estado === 'APROBADO').length,
       resueltos: tickets.filter(t => t.estado === 'RESUELTO').length,
-      sla_cumplimiento_porcentaje: 100.0,
+      sla_cumplimiento_porcentaje: null,
       total_rfcs: rfcsOnly.length,
       rfcs_aprobados: rfcsOnly.filter(r => r.estado === 'APROBADO' || r.cabAprobador).length,
       rfcs_pendientes: rfcsOnly.filter(r => r.estado === 'PENDIENTE_APROBACION').length,
@@ -886,62 +836,54 @@ export const TIPortalPage: React.FC = () => {
     return { points, linePath, areaPath, yTicks };
   }, [dashFilteredTickets, dashFilterModulo, dashFilterPrioridad, dashFilterEstado, computedMetrics.evolucion_temporal]);
 
-  // Matriz de Técnicos Dinámica (calculada en vivo desde los tickets reales)
+  // Matriz de Técnicos Dinámica (100% derivada de tickets reales asignados en BD)
   const matrizTecnicosRows = useMemo(() => {
     const hasFilter = dashFilterModulo !== 'TODOS' || dashFilterPrioridad !== 'TODOS' || dashFilterEstado !== 'TODOS';
     if (!hasFilter && computedMetrics.matriz_tecnicos && computedMetrics.matriz_tecnicos.length > 0) {
       return computedMetrics.matriz_tecnicos;
     }
 
-    const perfiles = [
-      {
-        match: ['bryan', 'alexis'],
-        nombre: 'Ing. Bryan Mango',
-        rol: 'DBA / Especialista Infraestructura N3',
-        area: 'Base de Datos MySQL & Redes',
-        is_cab: false
-      },
-      {
-        match: ['anthony'],
-        nombre: 'Ing. Anthony Luque',
-        rol: 'Ingeniero DevOps / Soporte TI N2',
-        area: 'Infraestructura, POS & Backend',
-        is_cab: false
-      },
-      {
-        match: ['rafael'],
-        nombre: 'Ing. Rafael Ramirez',
-        rol: 'Arquitecto Cloud / SysAdmin N3',
-        area: 'Frontend, APIs & Gobernanza',
-        is_cab: false
-      },
-      {
-        match: ['rené', 'rene', 'nieto', 'cab'],
-        nombre: 'MBA Mg. Ing. René Nieto',
-        rol: 'CAB Chair / Comité de Cambios',
-        area: 'Control de Cambios (RFC / CAB)',
-        is_cab: true
-      }
-    ];
-
-    return perfiles.map(perf => {
-      const assigned = perf.is_cab
-        ? dashFilteredTickets.filter(t => t.tipo === 'SOLICITUD_CAMBIO')
-        : dashFilteredTickets.filter(t => perf.match.some(m => (t.asignadoA || '').toLowerCase().includes(m)));
-      const total = assigned.length;
-      const resueltos = assigned.filter(t => t.estado === 'RESUELTO' || t.estado === 'APROBADO').length;
-      const en_curso = total - resueltos;
-      return {
-        nombre: perf.nombre,
-        rol: perf.rol,
-        area: perf.area,
-        total,
-        resueltos,
-        en_curso,
-        is_cab: perf.is_cab,
-        sla_pct: 100
+    const map = new Map<string, { nombre: string; rol: string; area: string; total: number; resueltos: number; en_curso: number; slaOk: number; slaEval: number }>();
+    for (const t of dashFilteredTickets) {
+      const nombre = (t.asignadoA || '').trim();
+      if (!nombre) continue;
+      const cur = map.get(nombre) || {
+        nombre,
+        rol: 'Especialista TI',
+        area: t.modulo || 'General',
+        total: 0,
+        resueltos: 0,
+        en_curso: 0,
+        slaOk: 0,
+        slaEval: 0,
       };
-    });
+      cur.total += 1;
+      if (t.estado === 'RESUELTO' || t.estado === 'APROBADO') {
+        cur.resueltos += 1;
+        if (t.fechaResolucion && t.slaFechaLimite) {
+          cur.slaEval += 1;
+          if (new Date(t.fechaResolucion).getTime() <= new Date(t.slaFechaLimite).getTime()) {
+            cur.slaOk += 1;
+          }
+        }
+      } else {
+        cur.en_curso += 1;
+      }
+      map.set(nombre, cur);
+    }
+
+    return Array.from(map.values())
+      .sort((a, b) => b.total - a.total)
+      .map(e => ({
+        nombre: e.nombre,
+        rol: e.rol,
+        area: e.area,
+        total: e.total,
+        resueltos: e.resueltos,
+        en_curso: e.en_curso,
+        is_cab: false,
+        sla_pct: e.slaEval > 0 ? Math.round((e.slaOk / e.slaEval) * 1000) / 10 : null,
+      }));
   }, [dashFilteredTickets, dashFilterModulo, dashFilterPrioridad, dashFilterEstado, computedMetrics.matriz_tecnicos]);
 
   // Filtrado de Tickets para Vistas de Lista
@@ -1306,31 +1248,34 @@ export const TIPortalPage: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
-            <a
-              href="https://sumaq-dev.atlassian.net"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50/80 hover:bg-blue-100 border border-blue-200 text-blue-900 font-medium transition-colors cursor-pointer"
-              title="Abrir Atlassian Jira Cloud v3 de SUMAQ"
-            >
-              <Globe className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-              <span>Jira Cloud v3: <strong>sumaq-dev.atlassian.net</strong></span>
-              <ExternalLink className="w-3 h-3 text-blue-400" />
-            </a>
-            <a
-              href={window.location.hostname === 'localhost' ? 'http://localhost:3000' : `http://${window.location.hostname}:3000`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50/80 hover:bg-amber-100 border border-amber-200 text-amber-900 font-medium transition-colors cursor-pointer"
-              title="Abrir Dashboard de Telemetría en Grafana (Puerto 3000)"
-            >
-              <Activity className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span>Grafana: <strong>Monitoreo :3000</strong></span>
-              <ExternalLink className="w-3 h-3 text-amber-500" />
-            </a>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50/80 border border-emerald-200 text-emerald-900 font-medium">
-              <Database className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>MySQL Replicación: Master 3308 / Slave 3309 Activo</span>
+            {jiraConfig.configured && jiraConfig.domain ? (
+              <a
+                href={jiraConfig.domain}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50/80 hover:bg-blue-100 border border-blue-200 text-blue-900 font-medium transition-colors cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>Jira Cloud: <strong>{jiraConfig.project_key}</strong></span>
+                <ExternalLink className="w-3 h-3 text-blue-400" />
+              </a>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-100 border border-stone-200 text-stone-600 font-medium">
+                <Globe className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                <span>Jira Cloud: No configurado en servidor</span>
+              </span>
+            )}
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium ${
+              continuityData?.cluster_ha.replica.sincronizada
+                ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                : continuityData?.cluster_ha.replica.online
+                ? 'bg-amber-50/80 border-amber-200 text-amber-900'
+                : 'bg-stone-100 border-stone-200 text-stone-700'
+            }`}>
+              <Database className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                BD Réplica: <strong>{continuityData?.cluster_ha.replica.rol || 'Sin sondear'}</strong>
+              </span>
             </span>
           </div>
         </div>
@@ -1457,7 +1402,9 @@ export const TIPortalPage: React.FC = () => {
                 </div>
                 <div className="mt-2.5">
                   <div className="text-2xl sm:text-3xl font-serif font-bold text-emerald-700 tracking-tight">
-                    {computedMetrics.sla_cumplimiento_porcentaje}%
+                    {computedMetrics.sla_cumplimiento_porcentaje !== null && computedMetrics.sla_cumplimiento_porcentaje !== undefined
+                      ? `${computedMetrics.sla_cumplimiento_porcentaje}%`
+                      : '—'}
                   </div>
                   <p className="text-[11px] text-stone-500 mt-0.5">0 fallas de SLA</p>
                 </div>
@@ -2421,158 +2368,198 @@ export const TIPortalPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Bloque 1: Telemetría de Salud de Servicios en Vivo */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {/* Tarjeta 1: Base de Datos MySQL */}
+            {/* Bloque 1: Telemetría Real de Salud de Servicios en Vivo */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              {/* Tarjeta 1: CPU Real (psutil) */}
+              <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-stone-500 uppercase tracking-wider flex items-center gap-1.5">
+                    <Activity className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>CPU Servidor</span>
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    !monitoringHealth?.servicios.cpu.online
+                      ? 'bg-stone-100 text-stone-600'
+                      : monitoringHealth.servicios.cpu.nivel === 'CRITICAL'
+                      ? 'bg-red-100 text-red-800 border border-red-300'
+                      : monitoringHealth.servicios.cpu.nivel === 'ERROR'
+                      ? 'bg-orange-100 text-orange-800 border border-orange-300'
+                      : monitoringHealth.servicios.cpu.nivel === 'WARNING'
+                      ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                      : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                  }`}>
+                    {monitoringHealth?.servicios.cpu.online ? monitoringHealth.servicios.cpu.nivel : 'SIN DATO'}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between">
+                  <span className="text-2xl font-black font-mono text-stone-900">
+                    {monitoringHealth?.servicios.cpu.used_pct !== null && monitoringHealth?.servicios.cpu.used_pct !== undefined
+                      ? `${monitoringHealth.servicios.cpu.used_pct}%`
+                      : '—'}
+                  </span>
+                  <span className="text-[11px] font-semibold text-stone-500">
+                    {monitoringHealth?.servicios.cpu.cores ? `${monitoringHealth.servicios.cpu.cores} hilos` : 'psutil'}
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-stone-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-600 rounded-full transition-all"
+                    style={{ width: `${Math.min(100, monitoringHealth?.servicios.cpu.used_pct ?? 0)}%` }}
+                  />
+                </div>
+                <p className="text-[10px] text-stone-500 font-mono">Medición real psutil</p>
+              </div>
+
+              {/* Tarjeta 2: Base de Datos */}
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-stone-500 uppercase tracking-wider flex items-center gap-1.5">
                     <Database className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Base de Datos Activa</span>
+                    <span>Base de Datos</span>
                   </span>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    monitoringHealth?.servicios.database.online !== false
+                    monitoringHealth?.servicios.database.online
                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                       : 'bg-red-100 text-red-800 border border-red-300'
                   }`}>
-                    {monitoringHealth?.servicios.database.online !== false ? 'ONLINE · 3308' : 'CRÍTICO'}
+                    {monitoringHealth ? (monitoringHealth.servicios.database.online ? 'ONLINE' : 'CAÍDO') : '—'}
                   </span>
                 </div>
                 <div className="flex items-baseline justify-between">
                   <span className="text-2xl font-black font-mono text-stone-900">
-                    {monitoringHealth?.servicios.database.latencia_ms ?? 1.4} ms
+                    {monitoringHealth?.servicios.database.latency_ms !== null && monitoringHealth?.servicios.database.latency_ms !== undefined
+                      ? `${monitoringHealth.servicios.database.latency_ms} ms`
+                      : '—'}
                   </span>
-                  <span className="text-[11px] font-semibold text-stone-500">
-                    Motor: {monitoringHealth?.servicios.database.engine || 'MYSQL / SQLITE'}
+                  <span className="text-[11px] font-semibold text-stone-500 uppercase">
+                    {monitoringHealth?.servicios.database.engine || '—'}
                   </span>
                 </div>
                 <div className="w-full h-2 bg-stone-100 rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-emerald-500 rounded-full transition-all"
-                    style={{ width: `${Math.min(100, Math.max(12, ((monitoringHealth?.servicios.database.latencia_ms ?? 2) / 400) * 100))}%` }}
+                    className={`h-full rounded-full transition-all ${monitoringHealth?.servicios.database.online ? 'bg-emerald-500' : 'bg-red-500'}`}
+                    style={{ width: `${monitoringHealth?.servicios.database.online ? Math.min(100, Math.max(8, ((monitoringHealth.servicios.database.latency_ms ?? 0) / 400) * 100)) : 0}%` }}
                   />
                 </div>
-                <p className="text-[10px] text-stone-500 font-mono">
-                  {monitoringHealth?.servicios.database.umbral || 'Normal < 400 ms | Warning 400-1000 ms'}
-                </p>
+                <p className="text-[10px] text-stone-500 font-mono">Sonda SQL SELECT 1</p>
               </div>
 
-              {/* Tarjeta 2: Memoria Física RAM */}
+              {/* Tarjeta 3: Memoria Física RAM */}
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-stone-500 uppercase tracking-wider flex items-center gap-1.5">
                     <Server className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Memoria RAM Servidor</span>
+                    <span>Memoria RAM</span>
                   </span>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    (monitoringHealth?.servicios.memory.used_pct ?? 64) > 95
+                    !monitoringHealth?.servicios.memory.online
+                      ? 'bg-stone-100 text-stone-600'
+                      : monitoringHealth.servicios.memory.nivel === 'CRITICAL'
                       ? 'bg-red-100 text-red-800 border border-red-300'
-                      : (monitoringHealth?.servicios.memory.used_pct ?? 64) >= 85
-                      ? 'bg-orange-100 text-orange-800 border border-orange-300'
-                      : (monitoringHealth?.servicios.memory.used_pct ?? 64) >= 75
+                      : monitoringHealth.servicios.memory.nivel === 'WARNING'
                       ? 'bg-amber-100 text-amber-800 border border-amber-300'
                       : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                   }`}>
-                    {monitoringHealth?.servicios.memory.nivel || 'INFO'}
+                    {monitoringHealth?.servicios.memory.online ? monitoringHealth.servicios.memory.nivel : 'SIN DATO'}
                   </span>
                 </div>
                 <div className="flex items-baseline justify-between">
                   <span className="text-2xl font-black font-mono text-stone-900">
-                    {monitoringHealth?.servicios.memory.used_pct ?? 64.0}%
+                    {monitoringHealth?.servicios.memory.used_pct !== null && monitoringHealth?.servicios.memory.used_pct !== undefined
+                      ? `${monitoringHealth.servicios.memory.used_pct}%`
+                      : '—'}
                   </span>
                   <span className="text-[11px] font-semibold text-stone-500">
-                    {monitoringHealth?.servicios.memory.used_gb ?? 10.2} / {monitoringHealth?.servicios.memory.total_gb ?? 16.0} GB
+                    {monitoringHealth?.servicios.memory.used_gb !== null && monitoringHealth?.servicios.memory.total_gb !== null && monitoringHealth?.servicios.memory.used_gb !== undefined
+                      ? `${monitoringHealth.servicios.memory.used_gb} / ${monitoringHealth.servicios.memory.total_gb} GB`
+                      : '—'}
                   </span>
                 </div>
                 <div className="w-full h-2 bg-stone-100 rounded-full overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all ${
-                      (monitoringHealth?.servicios.memory.used_pct ?? 64) > 95
-                        ? 'bg-red-600'
-                        : (monitoringHealth?.servicios.memory.used_pct ?? 64) >= 85
-                        ? 'bg-orange-500'
-                        : (monitoringHealth?.servicios.memory.used_pct ?? 64) >= 75
-                        ? 'bg-amber-500'
-                        : 'bg-blue-600'
-                    }`}
-                    style={{ width: `${Math.min(100, monitoringHealth?.servicios.memory.used_pct ?? 64)}%` }}
+                    className="h-full bg-blue-600 rounded-full transition-all"
+                    style={{ width: `${Math.min(100, monitoringHealth?.servicios.memory.used_pct ?? 0)}%` }}
                   />
                 </div>
-                <p className="text-[10px] text-stone-500 font-mono">
-                  Info 60-75% | Warning 75-85% | Crítico &gt; 95%
-                </p>
+                <p className="text-[10px] text-stone-500 font-mono">psutil.virtual_memory()</p>
               </div>
 
-              {/* Tarjeta 3: Almacenamiento en Disco */}
+              {/* Tarjeta 4: Almacenamiento en Disco */}
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-stone-500 uppercase tracking-wider flex items-center gap-1.5">
                     <Layers className="w-3.5 h-3.5 text-amber-600" />
-                    <span>Partición de Disco</span>
+                    <span>Partición Disco</span>
                   </span>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    (monitoringHealth?.servicios.disk.used_pct ?? 58) > 95
+                    !monitoringHealth?.servicios.disk.online
+                      ? 'bg-stone-100 text-stone-600'
+                      : monitoringHealth.servicios.disk.nivel === 'CRITICAL'
                       ? 'bg-red-100 text-red-800 border border-red-300'
-                      : (monitoringHealth?.servicios.disk.used_pct ?? 58) >= 85
-                      ? 'bg-orange-100 text-orange-800 border border-orange-300'
-                      : (monitoringHealth?.servicios.disk.used_pct ?? 58) >= 75
+                      : monitoringHealth.servicios.disk.nivel === 'WARNING'
                       ? 'bg-amber-100 text-amber-800 border border-amber-300'
                       : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                   }`}>
-                    {monitoringHealth?.servicios.disk.nivel || 'INFO'}
+                    {monitoringHealth?.servicios.disk.online ? monitoringHealth.servicios.disk.nivel : 'SIN DATO'}
                   </span>
                 </div>
                 <div className="flex items-baseline justify-between">
                   <span className="text-2xl font-black font-mono text-stone-900">
-                    {monitoringHealth?.servicios.disk.used_pct ?? 58.0}%
+                    {monitoringHealth?.servicios.disk.used_pct !== null && monitoringHealth?.servicios.disk.used_pct !== undefined
+                      ? `${monitoringHealth.servicios.disk.used_pct}%`
+                      : '—'}
                   </span>
                   <span className="text-[11px] font-semibold text-stone-500">
-                    {monitoringHealth?.servicios.disk.free_gb ?? 42.0} GB Libres
+                    {monitoringHealth?.servicios.disk.free_gb !== null && monitoringHealth?.servicios.disk.free_gb !== undefined
+                      ? `${monitoringHealth.servicios.disk.free_gb} GB Libres`
+                      : '—'}
                   </span>
                 </div>
                 <div className="w-full h-2 bg-stone-100 rounded-full overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all ${
-                      (monitoringHealth?.servicios.disk.used_pct ?? 58) > 95
-                        ? 'bg-red-600'
-                        : (monitoringHealth?.servicios.disk.used_pct ?? 58) >= 85
-                        ? 'bg-orange-500'
-                        : (monitoringHealth?.servicios.disk.used_pct ?? 58) >= 75
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-600'
-                    }`}
-                    style={{ width: `${Math.min(100, monitoringHealth?.servicios.disk.used_pct ?? 58)}%` }}
+                    className="h-full bg-emerald-600 rounded-full transition-all"
+                    style={{ width: `${Math.min(100, monitoringHealth?.servicios.disk.used_pct ?? 0)}%` }}
                   />
                 </div>
-                <p className="text-[10px] text-stone-500 font-mono">
-                  Info 60-75% | Warning 75-85% | Crítico &gt; 95%
-                </p>
+                <p className="text-[10px] text-stone-500 font-mono">shutil.disk_usage()</p>
               </div>
 
-              {/* Tarjeta 4: Motor Caché Redis & API Backend */}
+              {/* Tarjeta 5: Motor Caché Redis */}
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-stone-500 uppercase tracking-wider flex items-center gap-1.5">
                     <Zap className="w-3.5 h-3.5 text-purple-600" />
-                    <span>Caché & API Gateway</span>
+                    <span>Redis AOF</span>
                   </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                    HTTP 200 OK
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    monitoringHealth?.servicios.cache_api.online
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : 'bg-amber-100 text-amber-800 border border-amber-300'
+                  }`}>
+                    {monitoringHealth
+                      ? monitoringHealth.servicios.cache_api.online
+                        ? (monitoringHealth.servicios.cache_api.aof_enabled ? 'AOF OK' : 'SIN AOF')
+                        : (monitoringHealth.servicios.cache_api.configurado ? 'CAÍDO' : 'NO CONFIG.')
+                      : '—'}
                   </span>
                 </div>
                 <div className="flex items-baseline justify-between">
                   <span className="text-2xl font-black font-mono text-stone-900">
-                    {monitoringHealth?.servicios.cache_api.latencia_ms ?? 0.4} ms
+                    {monitoringHealth?.servicios.cache_api.latency_ms !== null && monitoringHealth?.servicios.cache_api.latency_ms !== undefined
+                      ? `${monitoringHealth.servicios.cache_api.latency_ms} ms`
+                      : '—'}
                   </span>
-                  <span className="text-[11px] font-semibold text-stone-500">
-                    Heartbeat Activo
+                  <span className="text-[11px] font-semibold text-stone-500 truncate max-w-[110px]">
+                    {monitoringHealth?.servicios.cache_api.persistencia || '—'}
                   </span>
                 </div>
                 <div className="w-full h-2 bg-stone-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-purple-600 rounded-full w-1/4" />
+                  <div
+                    className={`h-full rounded-full ${monitoringHealth?.servicios.cache_api.online ? 'bg-purple-600 w-3/4' : 'bg-stone-300 w-0'}`}
+                  />
                 </div>
-                <p className="text-[10px] text-stone-500 font-mono">
-                  Sonda cada 15s · Sesiones JWT & Caché Activo
+                <p className="text-[10px] text-stone-500 font-mono truncate" title={monitoringHealth?.servicios.cache_api.detalle || ''}>
+                  {monitoringHealth?.servicios.cache_api.detalle || 'Sonda Redis PING + INFO'}
                 </p>
               </div>
             </div>
@@ -2665,63 +2652,17 @@ export const TIPortalPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-100">
-                      {(monitoringHealth?.politicas_monitoreo || [
-                        {
-                          metrica: 'Uso de CPU del Servidor / Contenedor',
-                          componente: 'Django REST API / Host',
-                          umbral_info: '60% – 75%',
-                          umbral_warning: '75% – 85%',
-                          umbral_error: '85% – 95%',
-                          umbral_critical: '> 95%',
-                          intervalo: '30 seg'
-                        },
-                        {
-                          metrica: 'Consumo de Memoria RAM',
-                          componente: 'Contenedores Docker / Host',
-                          umbral_info: '60% – 75%',
-                          umbral_warning: '75% – 85%',
-                          umbral_error: '85% – 95%',
-                          umbral_critical: '> 95%',
-                          intervalo: '30 seg'
-                        },
-                        {
-                          metrica: 'Ocupación de Almacenamiento en Disco',
-                          componente: 'Partición Base de Datos / Logs',
-                          umbral_info: '60% – 75%',
-                          umbral_warning: '75% – 85%',
-                          umbral_error: '85% – 95%',
-                          umbral_critical: '> 95%',
-                          intervalo: '5 min'
-                        },
-                        {
-                          metrica: 'Tiempo de Respuesta / Latencia DB',
-                          componente: 'MySQL Master (3308) / Slave (3309)',
-                          umbral_info: '< 400 ms',
-                          umbral_warning: '400 – 1000 ms',
-                          umbral_error: '1000 – 2500 ms',
-                          umbral_critical: '> 2500 ms',
-                          intervalo: '15 seg'
-                        },
-                        {
-                          metrica: 'Intentos Fallidos de Inicio de Sesión',
-                          componente: 'Seguridad & Autenticación JWT',
-                          umbral_info: '< 10 / min',
-                          umbral_warning: '10 – 30 / min',
-                          umbral_error: '30 – 60 / min',
-                          umbral_critical: '> 60 / min',
-                          intervalo: '60 seg'
-                        }
-                      ]).map((pol, idx) => (
-                        <tr key={idx} className="hover:bg-stone-50/80">
+                      {(monitoringHealth?.politicas_monitoreo || []).map((pol) => (
+                        <tr key={pol.id} className="hover:bg-stone-50/80">
                           <td className="py-2.5 px-3">
                             <p className="font-bold text-stone-900">{pol.metrica}</p>
-                            <p className="text-[10px] text-stone-500">{pol.componente}</p>
+                            <p className="text-[10px] text-stone-500">{pol.componente} ({pol.codigo})</p>
                           </td>
-                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-sky-800 font-semibold">{pol.umbral_info}</td>
-                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-amber-800 font-semibold">{pol.umbral_warning}</td>
-                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-orange-800 font-semibold">{pol.umbral_error}</td>
-                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-rose-800 font-bold">{pol.umbral_critical}</td>
-                          <td className="py-2.5 px-2.5 text-center font-mono text-[10px] text-stone-600">{pol.intervalo}</td>
+                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-sky-800 font-semibold">&le; {pol.umbral_info_max}{pol.unidad}</td>
+                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-amber-800 font-semibold">{pol.umbral_info_max}–{pol.umbral_warning_max}{pol.unidad}</td>
+                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-orange-800 font-semibold">{pol.umbral_warning_max}–{pol.umbral_error_max}{pol.unidad}</td>
+                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-rose-800 font-bold">&gt; {pol.umbral_error_max}{pol.unidad}</td>
+                          <td className="py-2.5 px-2.5 text-center font-mono text-[10px] text-stone-600">{pol.intervalo_seg}s</td>
                         </tr>
                       ))}
                     </tbody>
@@ -2789,18 +2730,27 @@ export const TIPortalPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Bloque 4: Evaluador e Ingesta de Lecturas de Monitoreo en Vivo */}
+            {/* Bloque 4: Captura Real de Telemetría del Servidor */}
             <div className="bg-white rounded-2xl border border-[#E6DFD5] shadow-xs p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-stone-100 pb-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-serif font-bold text-stone-900 flex items-center gap-2">
                     <Terminal className="w-4 h-4 text-[#8C6F55]" />
-                    <span>Evaluador de Lecturas de Telemetría y Disparo Automático de Incidentes</span>
+                    <span>Captura Real de Telemetría del Servidor (CPU, RAM, Disco, BD)</span>
                   </h3>
                   <p className="text-xs text-stone-500">
-                    Registre una lectura de monitoreo para evaluarla contra la matriz de políticas. Si el valor alcanza el rango de Error (85%–95%) o Crítico (&gt;95%), el motor genera y vincula automáticamente el Ticket de Incidente en la base de datos.
+                    Lee los sensores reales del sistema operativo (<code className="font-mono">psutil</code> + SQL), evalúa contra <code className="font-mono">ti_politicas_monitoreo</code>, guarda eventos reales en <code className="font-mono">ti_eventos_monitoreo</code> y crea automáticamente un incidente si algún recurso supera su umbral.
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={handleCaptureLiveTelemetry}
+                  disabled={isCapturingTelemetry}
+                  className="py-2.5 px-5 rounded-xl bg-[#1A1615] hover:bg-[#322A27] text-white text-xs font-bold transition-all shadow cursor-pointer flex items-center justify-center gap-2 shrink-0"
+                >
+                  <Zap className="w-4 h-4 text-amber-400" />
+                  <span>{isCapturingTelemetry ? 'Midiendo sensores...' : 'Ejecutar Captura Real Ahora'}</span>
+                </button>
               </div>
 
               {evalFeedback && (
@@ -2820,11 +2770,8 @@ export const TIPortalPage: React.FC = () => {
                       type="button"
                       onClick={() => {
                         const found = tickets.find(t => t.id === evalFeedback.ticketId);
-                        if (found) {
-                          openManageModal(found);
-                        } else {
-                          setActiveViewMode('SERVICE_DESK');
-                        }
+                        if (found) openManageModal(found);
+                        else setActiveViewMode('SERVICE_DESK');
                       }}
                       className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold shrink-0 cursor-pointer"
                     >
@@ -2833,111 +2780,6 @@ export const TIPortalPage: React.FC = () => {
                   )}
                 </div>
               )}
-
-              <form onSubmit={handleEvaluateMonitoring} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
-                <div>
-                  <label className="block text-[10px] font-bold text-stone-600 uppercase mb-1">Componente Origen</label>
-                  <select
-                    value={evalComponente}
-                    onChange={(e) => setEvalComponente(e.target.value)}
-                    className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-[#FAF8F5] font-semibold text-stone-800"
-                  >
-                    <option value="MYSQL_MASTER">MySQL Master (3308)</option>
-                    <option value="MYSQL_SLAVE">MySQL Slave (3309)</option>
-                    <option value="BACKEND_API">Django REST API (8000)</option>
-                    <option value="NGINX_GATEWAY">Servidor Web Nginx</option>
-                    <option value="REDIS_CACHE">Motor Redis (6379)</option>
-                    <option value="HOST_SISTEMA">Recursos de Servidor / Host</option>
-                    <option value="SEGURIDAD_AUTH">Seguridad & Autenticación</option>
-                    <option value="PASARELA_NIUBIZ">Pasarela de Pagos Niubiz</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-stone-600 uppercase mb-1">Métrica Monitoreada</label>
-                  <select
-                    value={evalMetrica}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setEvalMetrica(val);
-                      if (val.includes('Latencia')) {
-                        setEvalUnidad('ms');
-                        setEvalValor('1850');
-                      } else if (val.includes('Intentos')) {
-                        setEvalUnidad('intentos');
-                        setEvalValor('25');
-                      } else {
-                        setEvalUnidad('%');
-                        setEvalValor('96.0');
-                      }
-                    }}
-                    className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-[#FAF8F5] font-semibold text-stone-800"
-                  >
-                    <option value="Uso de CPU del Servidor">Uso de CPU del Servidor (%)</option>
-                    <option value="Consumo de Memoria RAM">Consumo de Memoria RAM (%)</option>
-                    <option value="Ocupación de Almacenamiento en Disco">Ocupación de Disco (%)</option>
-                    <option value="Latencia de Respuesta Base de Datos">Latencia Base de Datos (ms)</option>
-                    <option value="Tasa de Errores HTTP 5xx">Tasa de Errores HTTP 5xx (%)</option>
-                    <option value="Intentos Fallidos de Inicio de Sesión">Intentos Fallidos Login (intentos)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-stone-600 uppercase mb-1">Valor & Unidad</label>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="number"
-                      step="0.1"
-                      required
-                      value={evalValor}
-                      onChange={(e) => setEvalValor(e.target.value)}
-                      className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-white font-mono font-bold text-stone-900"
-                    />
-                    <select
-                      value={evalUnidad}
-                      onChange={(e) => setEvalUnidad(e.target.value)}
-                      className="p-2.5 rounded-xl border border-[#E6DFD5] bg-[#FAF8F5] font-mono font-bold text-stone-700"
-                    >
-                      <option value="%">%</option>
-                      <option value="ms">ms</option>
-                      <option value="intentos">int.</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-stone-600 uppercase mb-1">Proceso de Negocio</label>
-                  <input
-                    type="text"
-                    required
-                    value={evalProceso}
-                    onChange={(e) => setEvalProceso(e.target.value)}
-                    className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-white text-stone-800"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-stone-600 uppercase mb-1">Detalle / Observación</label>
-                  <input
-                    type="text"
-                    value={evalDescripcion}
-                    onChange={(e) => setEvalDescripcion(e.target.value)}
-                    placeholder="Descripción opcional del evento..."
-                    className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-white text-stone-800"
-                  />
-                </div>
-
-                <div className="flex items-end">
-                  <button
-                    type="submit"
-                    disabled={isEvaluating}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#1A1615] hover:bg-[#322A27] text-white font-bold transition-all shadow cursor-pointer flex items-center justify-center gap-1.5"
-                  >
-                    <Zap className="w-3.5 h-3.5 text-amber-400" />
-                    <span>{isEvaluating ? 'Evaluando...' : 'Evaluar y Registrar'}</span>
-                  </button>
-                </div>
-              </form>
             </div>
 
             {/* Bloque 5: Bitácora de Eventos, Identificación de Incidentes y Plan de Respuesta */}
@@ -3215,30 +3057,36 @@ export const TIPortalPage: React.FC = () => {
               </div>
             )}
 
-            {/* KPIs Ejecutivos de Continuidad (RTO / RPO / 3-2-1 / Offline) */}
+            {/* KPIs Reales de Continuidad (Disponibilidad Medida / RTO / RPO / Offline) */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs">
-                <span className="text-[11px] font-bold text-stone-500 uppercase">Disponibilidad Objetivo</span>
+                <span className="text-[11px] font-bold text-stone-500 uppercase">Disponibilidad Medida</span>
                 <div className="text-2xl font-serif font-bold text-emerald-700 mt-1">
-                  {continuityData?.disponibilidad_objetivo || '99.95%'}
+                  {continuityData?.disponibilidad_real_pct !== null && continuityData?.disponibilidad_real_pct !== undefined
+                    ? `${continuityData.disponibilidad_real_pct}%`
+                    : 'Sin mediciones'}
                 </div>
-                <p className="text-[11px] text-stone-500 mt-0.5">Arquitectura Master/Slave + Azure</p>
+                <p className="text-[11px] text-stone-500 mt-0.5">
+                  {continuityData ? `${continuityData.chequeos_ok}/${continuityData.chequeos_total} sondas OK en BD` : 'ti_chequeos_salud'}
+                </p>
               </div>
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs">
-                <span className="text-[11px] font-bold text-stone-500 uppercase">RTO Máximo</span>
+                <span className="text-[11px] font-bold text-stone-500 uppercase">RTO Máximo Configurado</span>
                 <div className="text-2xl font-serif font-bold text-stone-900 mt-1">
-                  &le; {continuityData?.rto_max_minutos ?? 60} min
+                  {continuityData ? `≤ ${continuityData.rto_max_minutos} min` : '—'}
                 </div>
-                <p className="text-[11px] text-stone-500 mt-0.5">Tiempo objetivo de recuperación</p>
+                <p className="text-[11px] text-stone-500 mt-0.5">Política en ti_servicios_criticos</p>
               </div>
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs">
-                <span className="text-[11px] font-bold text-stone-500 uppercase">RPO Objetivo / Actual</span>
+                <span className="text-[11px] font-bold text-stone-500 uppercase">RPO Actual (Últ. Backup)</span>
                 <div className="text-2xl font-serif font-bold text-teal-700 mt-1">
                   {continuityData?.rpo_actual_minutos !== null && continuityData?.rpo_actual_minutos !== undefined
                     ? `${continuityData.rpo_actual_minutos} min`
-                    : `${continuityData?.rpo_objetivo_minutos ?? 15} min`}
+                    : 'Sin respaldo'}
                 </div>
-                <p className="text-[11px] text-stone-500 mt-0.5">Meta RPO: &le; {continuityData?.rpo_objetivo_minutos ?? 15} min</p>
+                <p className="text-[11px] text-stone-500 mt-0.5">
+                  {continuityData ? `Meta RPO: ≤ ${continuityData.rpo_objetivo_minutos} min` : '—'}
+                </p>
               </div>
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs">
                 <span className="text-[11px] font-bold text-stone-500 uppercase">Cola Offline Terminal</span>
@@ -3256,30 +3104,44 @@ export const TIPortalPage: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
                     <Database className="w-4 h-4 text-blue-600" />
-                    {continuityData?.cluster_ha.master.nombre || 'MySQL Master (3308)'}
+                    {continuityData?.cluster_ha.master.nombre || 'Base de Datos Primaria'}
                   </span>
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${continuityData?.cluster_ha.master.online !== false ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                    {continuityData?.cluster_ha.master.online !== false ? 'ONLINE' : 'CAÍDO'}
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    !continuityData ? 'bg-stone-100 text-stone-500' : continuityData.cluster_ha.master.online ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                  }`}>
+                    {!continuityData ? '—' : continuityData.cluster_ha.master.online ? 'ONLINE' : 'CAÍDO'}
                   </span>
                 </div>
-                <p className="text-[11px] text-stone-600">{continuityData?.cluster_ha.master.rol || 'PRIMARY (Lectura / Escritura)'}</p>
-                <p className="text-xs font-mono font-bold text-stone-900">Latencia: {continuityData?.cluster_ha.master.latencia_ms ?? 1.2} ms</p>
+                <p className="text-[11px] text-stone-600">{continuityData?.cluster_ha.master.detalle || 'Consultando sonda SQL...'}</p>
+                <p className="text-xs font-mono font-bold text-stone-900">
+                  Latencia: {continuityData?.cluster_ha.master.latencia_ms !== null && continuityData?.cluster_ha.master.latencia_ms !== undefined ? `${continuityData.cluster_ha.master.latencia_ms} ms` : '—'}
+                </p>
               </div>
 
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
                     <Server className="w-4 h-4 text-teal-600" />
-                    {continuityData?.cluster_ha.replica.nombre || 'MySQL Slave / Réplica (3309)'}
+                    {continuityData?.cluster_ha.replica.nombre || 'MySQL Slave / Réplica'}
                   </span>
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${continuityData?.cluster_ha.replica.online !== false ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                    {continuityData?.cluster_ha.replica.rol || 'REPLICA HOT-STANDBY'}
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    !continuityData
+                      ? 'bg-stone-100 text-stone-500'
+                      : continuityData.cluster_ha.replica.sincronizada
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : continuityData.cluster_ha.replica.online
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-stone-100 text-stone-600'
+                  }`}>
+                    {continuityData?.cluster_ha.replica.rol || '—'}
                   </span>
                 </div>
                 <p className="text-[11px] text-stone-600">
-                  IO: <strong>{continuityData?.cluster_ha.replica.io_running || 'Yes'}</strong> · SQL: <strong>{continuityData?.cluster_ha.replica.sql_running || 'Yes'}</strong> · Lag: <strong>{continuityData?.cluster_ha.replica.seconds_behind_master ?? 0}s</strong>
+                  IO: <strong>{continuityData?.cluster_ha.replica.io_running ?? '—'}</strong> · SQL: <strong>{continuityData?.cluster_ha.replica.sql_running ?? '—'}</strong> · Lag: <strong>{continuityData?.cluster_ha.replica.seconds_behind_master !== null && continuityData?.cluster_ha.replica.seconds_behind_master !== undefined ? `${continuityData.cluster_ha.replica.seconds_behind_master}s` : '—'}</strong>
                 </p>
-                <p className="text-xs font-mono font-bold text-stone-900">Latencia: {continuityData?.cluster_ha.replica.latencia_ms ?? 1.5} ms</p>
+                <p className="text-xs font-mono font-bold text-stone-900">
+                  Latencia: {continuityData?.cluster_ha.replica.latencia_ms !== null && continuityData?.cluster_ha.replica.latencia_ms !== undefined ? `${continuityData.cluster_ha.replica.latencia_ms} ms` : '—'}
+                </p>
               </div>
 
               <div className="p-4 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-2">
@@ -3288,20 +3150,40 @@ export const TIPortalPage: React.FC = () => {
                     <Zap className="w-4 h-4 text-purple-600" />
                     Router HA & Redis AOF
                   </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                    {continuityData?.cluster_ha.router_ha.failover_conmutado ? 'FAILOVER ACTIVO' : 'LISTO'}
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    !continuityData
+                      ? 'bg-stone-100 text-stone-500'
+                      : continuityData.cluster_ha.router_ha.failover_conmutado
+                      ? 'bg-amber-100 text-amber-800'
+                      : continuityData.cluster_ha.router_ha.activo
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-stone-100 text-stone-600'
+                  }`}>
+                    {!continuityData ? '—' : continuityData.cluster_ha.router_ha.failover_conmutado ? 'FAILOVER ACTIVO' : continuityData.cluster_ha.router_ha.activo ? 'ACTIVO' : 'INACTIVO'}
                   </span>
                 </div>
-                <p className="text-[11px] text-stone-600">{continuityData?.cluster_ha.router_ha.politica || 'Lecturas conmutan automáticamente a Réplica 3309 si cae Master 3308'}</p>
-                <p className="text-xs font-mono font-bold text-stone-900">Redis: {continuityData?.cluster_ha.redis.latencia_ms ?? 0.5} ms ({continuityData?.cluster_ha.redis.persistencia || 'AOF'})</p>
+                <p className="text-[11px] text-stone-600">{continuityData?.cluster_ha.router_ha.politica || '—'}</p>
+                <p className="text-xs font-mono font-bold text-stone-900">
+                  Redis: {continuityData?.cluster_ha.redis.latencia_ms !== null && continuityData?.cluster_ha.redis.latencia_ms !== undefined ? `${continuityData.cluster_ha.redis.latencia_ms} ms` : '—'} ({continuityData?.cluster_ha.redis.persistencia || '—'})
+                </p>
               </div>
             </div>
 
-            {/* Fase 1 & 3: Servicios Críticos + RTO / RPO */}
+            {/* Servicios Críticos con Sondas Reales en Vivo */}
             <div className="bg-white rounded-2xl border border-[#E6DFD5] shadow-xs overflow-hidden">
               <div className="p-4 border-b border-stone-100 flex items-center justify-between">
-                <h3 className="text-sm font-bold text-stone-900">Servicios Críticos, Indicadores RTO / RPO y Estrategia HA</h3>
-                {isLoadingContinuity && <span className="text-xs text-stone-400">Actualizando...</span>}
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900">Servicios Críticos, Sondas Reales y RTO / RPO</h3>
+                  <p className="text-[11px] text-stone-500">Cada estado proviene de una sonda real ejecutada y guardada en <code className="font-mono">ti_chequeos_salud</code>.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => fetchContinuity()}
+                  disabled={isLoadingContinuity}
+                  className="px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-[11px] font-semibold cursor-pointer"
+                >
+                  {isLoadingContinuity ? 'Sondeando...' : 'Re-sondear Servicios'}
+                </button>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
@@ -3309,25 +3191,41 @@ export const TIPortalPage: React.FC = () => {
                     <tr>
                       <th className="py-2.5 px-4">Servicio Crítico</th>
                       <th className="py-2.5 px-3">Criticidad</th>
-                      <th className="py-2.5 px-3">RTO</th>
-                      <th className="py-2.5 px-3">RPO</th>
-                      <th className="py-2.5 px-3">Estado</th>
-                      <th className="py-2.5 px-4">Estrategia Técnica Implementada</th>
+                      <th className="py-2.5 px-3">RTO / RPO</th>
+                      <th className="py-2.5 px-3">Estado Medido</th>
+                      <th className="py-2.5 px-3">Latencia y Detalle Sonda</th>
+                      <th className="py-2.5 px-4">Estrategia HA</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
                     {(continuityData?.servicios_criticos || []).map((srv) => (
                       <tr key={srv.id} className="hover:bg-stone-50/70">
-                        <td className="py-2.5 px-4 font-bold text-stone-900">{srv.servicio}</td>
+                        <td className="py-2.5 px-4 font-bold text-stone-900">
+                          <div>{srv.servicio}</div>
+                          <div className="text-[10px] font-mono text-stone-400">{srv.codigo} · {srv.tipo_sonda}</div>
+                        </td>
                         <td className="py-2.5 px-3">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${srv.criticidad === 'Crítica' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>
                             {srv.criticidad}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 font-mono font-semibold text-stone-800">{srv.rto}</td>
-                        <td className="py-2.5 px-3 font-mono font-semibold text-teal-800">{srv.rpo}</td>
+                        <td className="py-2.5 px-3 font-mono font-semibold text-stone-800">{srv.rto} / {srv.rpo}</td>
                         <td className="py-2.5 px-3">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">{srv.estado}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            srv.estado === 'ONLINE'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : srv.estado === 'DEGRADADO' || srv.estado === 'FAILOVER_REPLICA'
+                              ? 'bg-amber-100 text-amber-800'
+                              : srv.estado === 'NO_CONFIGURADO'
+                              ? 'bg-stone-100 text-stone-600'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}>
+                            {srv.estado}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-stone-600">
+                          <div>{srv.latencia_ms !== null && srv.latencia_ms !== undefined ? `${srv.latencia_ms} ms` : '—'}</div>
+                          <div className="text-[10px] text-stone-500">{srv.detalle_sonda}</div>
                         </td>
                         <td className="py-2.5 px-4 text-stone-600">{srv.estrategia}</td>
                       </tr>
@@ -3337,12 +3235,14 @@ export const TIPortalPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Fase 5: Respaldos Regla 3-2-1 */}
+            {/* Plan de Respaldos Regla 3-2-1 (Fernet + SHA-256 + Restauración Real) */}
             <div className="bg-white rounded-2xl border border-[#E6DFD5] shadow-xs overflow-hidden">
               <div className="p-4 border-b border-stone-100 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-bold text-stone-900">Plan de Respaldos Regla 3-2-1 (Cifrado + SHA-256)</h3>
-                  <p className="text-[11px] text-stone-500">3 copias (Primaria local, Espejo secundario y Off-site) validadas por checksum SHA-256 y Dry-Run Restore.</p>
+                  <h3 className="text-sm font-bold text-stone-900">Plan de Respaldos Regla 3-2-1 (Cifrado Fernet + SHA-256)</h3>
+                  <p className="text-[11px] text-stone-500">
+                    Completo vs. Incremental (delta real desde el último respaldo). Valida en disco si el Medio 2 y el Off-site están en volúmenes distintos o Azure Blob Storage.
+                  </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -3350,7 +3250,7 @@ export const TIPortalPage: React.FC = () => {
                     disabled={isRunningBackup}
                     className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold cursor-pointer"
                   >
-                    + Backup Incremental
+                    + Backup Incremental (Delta)
                   </button>
                 </div>
               </div>
@@ -3358,46 +3258,72 @@ export const TIPortalPage: React.FC = () => {
                 <table className="w-full text-xs text-left">
                   <thead className="bg-[#FAF8F5] text-stone-600 font-bold text-[11px] border-b border-[#E6DFD5]">
                     <tr>
-                      <th className="py-2.5 px-4">Código</th>
-                      <th className="py-2.5 px-3">Tipo</th>
-                      <th className="py-2.5 px-3">Tamaño</th>
-                      <th className="py-2.5 px-3">Copias 3-2-1</th>
+                      <th className="py-2.5 px-4">Código / Tipo</th>
+                      <th className="py-2.5 px-3">Registros & Tamaño</th>
+                      <th className="py-2.5 px-3">Estado Físico 3-2-1</th>
                       <th className="py-2.5 px-3">SHA-256</th>
                       <th className="py-2.5 px-3">Estado</th>
-                      <th className="py-2.5 px-4 text-right">Validar</th>
+                      <th className="py-2.5 px-4 text-right">Acciones Reales</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
                     {(continuityData?.respaldos || []).length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-8 text-center text-stone-400">
-                          Aún no hay respaldos ejecutados en esta sesión. Presione "Generar Respaldo 3-2-1" para crear el primero.
+                        <td colSpan={6} className="py-8 text-center text-stone-400">
+                          Aún no hay respaldos ejecutados. Presione &quot;Generar Respaldo 3-2-1&quot; para crear el primero.
                         </td>
                       </tr>
                     ) : (
                       (continuityData?.respaldos || []).map((b) => (
                         <tr key={b.id} className="hover:bg-stone-50/70">
-                          <td className="py-2.5 px-4 font-mono font-bold text-stone-900">{b.codigo}</td>
-                          <td className="py-2.5 px-3">{b.tipo}</td>
-                          <td className="py-2.5 px-3 font-mono">{b.tamano_kb} KB</td>
-                          <td className="py-2.5 px-3">
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
-                              {b.copia_local && b.copia_medio_secundario && b.copia_externa_offsite ? '3/3 Copias OK' : 'Parcial'}
-                            </span>
+                          <td className="py-2.5 px-4">
+                            <div className="font-mono font-bold text-stone-900">{b.codigo}</div>
+                            <div className="text-[10px] text-stone-500">
+                              {b.tipo}{b.base_backup_codigo ? ` (desde ${b.base_backup_codigo})` : ''} · {b.created_at}
+                            </div>
                           </td>
-                          <td className="py-2.5 px-3 font-mono text-[10px] text-stone-500">{b.checksum_sha256.substring(0, 14)}...</td>
+                          <td className="py-2.5 px-3 font-mono">
+                            <div>{b.registros_respaldados} reg.</div>
+                            <div className="text-[10px] text-stone-500">{b.tamano_kb} KB</div>
+                          </td>
+                          <td className="py-2.5 px-3 space-y-1">
+                            <div>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                                {b.copia_local && b.copia_medio_secundario && b.copia_externa_offsite ? '3/3 Copias' : 'Parcial'}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-stone-500">
+                              Medio 2 distinto: <strong>{b.medio_secundario_distinto ? 'Sí' : 'No (mismo disco)'}</strong> · Off-site externo: <strong>{b.offsite_externo_real ? 'Sí' : 'No (local)'}</strong>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[10px] text-stone-500" title={b.checksum_sha256}>
+                            {b.checksum_sha256.substring(0, 14)}...
+                          </td>
                           <td className="py-2.5 px-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${b.estado === 'RESTAURADO_OK' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              b.estado === 'RESTAURADO_OK'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : b.estado === 'FALLIDO'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-blue-100 text-blue-800'
+                            }`}>
                               {b.estado}
                             </span>
                           </td>
-                          <td className="py-2.5 px-4 text-right">
+                          <td className="py-2.5 px-4 text-right space-x-1.5">
                             <button
-                              onClick={() => handleVerifyRestore(b.id)}
+                              onClick={() => handleVerifyRestore(b.id, false)}
                               disabled={isRunningBackup}
                               className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-[11px] font-semibold cursor-pointer"
                             >
-                              Probar Restore
+                              Verificar
+                            </button>
+                            <button
+                              onClick={() => handleVerifyRestore(b.id, true)}
+                              disabled={isRunningBackup}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Restaurar BD
                             </button>
                           </td>
                         </tr>
@@ -3408,12 +3334,12 @@ export const TIPortalPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Simulador de Contingencias & Runbook DRP (8 pasos + Matriz Evento/Acción) */}
+            {/* Pruebas Técnicas Reales DRP & Runbook desde BD */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-6 p-5 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-4">
-                <h3 className="text-sm font-bold text-stone-900">Simulador Controlado de Contingencias (Pruebas DRP)</h3>
+                <h3 className="text-sm font-bold text-stone-900">Pruebas Técnicas Verificables (DRP & Resiliencia)</h3>
                 <p className="text-xs text-stone-600">
-                  Ejecute una validación controlada para comprobar la respuesta del sistema ante cortes de energía, caída de red o falla del nodo Master:
+                  Cada botón ejecuta una validación real en BD/caché/archivos y guarda la evidencia JSON en <code className="font-mono">ti_drp_simulacros</code>:
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                   <button
@@ -3422,7 +3348,7 @@ export const TIPortalPage: React.FC = () => {
                     className="p-3 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-900 font-bold text-left cursor-pointer flex items-center gap-2"
                   >
                     <WifiOff className="w-4 h-4 text-blue-700 shrink-0" />
-                    <span>Probar Corte de Internet / Cola Offline</span>
+                    <span>Probar Idempotencia (2 POST &rarr; 1 Fila)</span>
                   </button>
                   <button
                     onClick={() => handleSimulateDrill('FALLA_MASTER_BD')}
@@ -3430,7 +3356,7 @@ export const TIPortalPage: React.FC = () => {
                     className="p-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-bold text-left cursor-pointer flex items-center gap-2"
                   >
                     <Database className="w-4 h-4 text-amber-700 shrink-0" />
-                    <span>Probar Falla Master BD / Failover</span>
+                    <span>Probar Lectura en Réplica / Binlog</span>
                   </button>
                   <button
                     onClick={() => handleSimulateDrill('CORTE_ENERGIA')}
@@ -3438,7 +3364,7 @@ export const TIPortalPage: React.FC = () => {
                     className="p-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 font-bold text-left cursor-pointer flex items-center gap-2"
                   >
                     <Zap className="w-4 h-4 text-rose-700 shrink-0" />
-                    <span>Probar Corte Eléctrico / Sitio Alterno</span>
+                    <span>Probar Redis AOF & Sondas Servicios</span>
                   </button>
                   <button
                     onClick={() => handleSimulateDrill('RESTAURACION_BACKUP')}
@@ -3446,20 +3372,36 @@ export const TIPortalPage: React.FC = () => {
                     className="p-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 font-bold text-left cursor-pointer flex items-center gap-2"
                   >
                     <RefreshCw className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <span>Probar Restauración SHA-256</span>
+                    <span>Restauración Real (Crear/Borrar/Restaurar)</span>
                   </button>
                 </div>
 
                 {(continuityData?.simulacros_drp || []).length > 0 && (
                   <div className="space-y-2 pt-2 border-t border-stone-100">
-                    <p className="text-[11px] font-bold text-stone-500 uppercase">Últimos Simulacros Ejecutados</p>
-                    {continuityData!.simulacros_drp.slice(0, 4).map((d) => (
+                    <p className="text-[11px] font-bold text-stone-500 uppercase">Evidencia de Pruebas Ejecutadas</p>
+                    {continuityData!.simulacros_drp.slice(0, 5).map((d) => (
                       <div key={d.id} className="p-2.5 rounded-xl bg-[#FAF8F5] border border-[#E6DFD5] text-[11px] space-y-1">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="font-mono font-bold text-stone-900">{d.codigo} · {d.escenarioDisplay}</span>
-                          <span className="font-mono font-bold text-emerald-700">{d.tiempo_recuperacion_seg}s</span>
+                          <span className={`font-mono font-bold px-1.5 py-0.5 rounded text-[10px] ${
+                            d.estado === 'EXITOSO'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : d.estado === 'DEGRADADO'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}>
+                            {d.estado} · {d.tiempo_recuperacion_seg}s
+                          </span>
                         </div>
                         <p className="text-stone-600">{d.detalle_ejecucion}</p>
+                        {d.evidencia_json && Object.keys(d.evidencia_json).length > 0 && (
+                          <details className="pt-1">
+                            <summary className="cursor-pointer text-[10px] font-bold text-teal-800">Ver evidencia técnica JSON</summary>
+                            <pre className="mt-1 p-2 rounded bg-stone-900 text-emerald-300 text-[10px] overflow-x-auto">
+                              {JSON.stringify(d.evidencia_json, null, 2)}
+                            </pre>
+                          </details>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -3467,9 +3409,9 @@ export const TIPortalPage: React.FC = () => {
               </div>
 
               <div className="lg:col-span-6 p-5 rounded-2xl bg-white border border-[#E6DFD5] shadow-xs space-y-4">
-                <h3 className="text-sm font-bold text-stone-900">Procedimiento DRP de Recuperación (8 Pasos)</h3>
+                <h3 className="text-sm font-bold text-stone-900">Procedimiento DRP de Recuperación (desde BD)</h3>
                 <ul className="space-y-2 text-xs text-stone-700">
-                  {(continuityData?.runbook_8_pasos || []).map((paso, idx) => (
+                  {(continuityData?.runbook_pasos || []).map((paso, idx) => (
                     <li key={idx} className="p-2 rounded-lg bg-[#FAF8F5] border border-[#E6DFD5]">
                       {paso}
                     </li>
@@ -3532,10 +3474,8 @@ export const TIPortalPage: React.FC = () => {
                 </p>
                 <div className="pt-1 flex flex-wrap items-center gap-2.5 text-[11px] text-[#EDE5DC]">
                   <span className="bg-[#2E2420] px-2.5 py-0.5 rounded-md border border-[#4A3B35] text-[#D8A78D] font-semibold">
-                    Presidente CAB: MBA Mg. Ing. René Alonso Nieto Valencia
+                    Aprobación registrada con usuario autenticado ({user?.nombre_completo || user?.email || 'TI'})
                   </span>
-                  <span>&middot;</span>
-                  <span>Enfoque ITIL v4: Habilitación de Cambios & Continuidad</span>
                 </div>
               </div>
 
@@ -3628,7 +3568,7 @@ export const TIPortalPage: React.FC = () => {
                       <div className="flex items-center gap-2">
                         {t.jiraKey && (
                           <a
-                            href={t.jiraUrl || `${jiraConfig.domain || 'https://sumaq-dev.atlassian.net'}/browse/${t.jiraKey}`}
+                            href={t.jiraUrl || (jiraConfig.domain ? `${jiraConfig.domain}/browse/${t.jiraKey}` : '#')}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-800 bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-lg border border-blue-200 transition-colors"
@@ -3984,7 +3924,7 @@ export const TIPortalPage: React.FC = () => {
                                   </span>
                                   {jira && (
                                     <a
-                                      href={`${jiraConfig.domain || 'https://sumaq-dev.atlassian.net'}/browse/${jira}`}
+                                      href={jiraConfig.domain ? `${jiraConfig.domain}/browse/${jira}` : '#'}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="text-[9px] text-sky-400 hover:text-sky-300 font-mono underline flex items-center gap-1"
@@ -4141,7 +4081,7 @@ export const TIPortalPage: React.FC = () => {
                             {getStatusBadge(t.estado)}
                             {t.jiraKey && (
                               <a
-                                href={t.jiraUrl || `${jiraConfig.domain || 'https://sumaq-dev.atlassian.net'}/browse/${t.jiraKey}`}
+                                href={t.jiraUrl || (jiraConfig.domain ? `${jiraConfig.domain}/browse/${t.jiraKey}` : '#')}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-800 bg-blue-50 hover:bg-blue-100 px-2 py-0.5 rounded-md border border-blue-200 transition-colors"
@@ -4403,14 +4343,18 @@ export const TIPortalPage: React.FC = () => {
                     list="especialistas-ti-list"
                     value={editAsignado}
                     onChange={(e) => setEditAsignado(e.target.value)}
-                    placeholder="Ej: Bryan Alexis Mango (BT)"
+                    placeholder="Nombre del especialista asignado"
                     className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-white text-stone-800 font-semibold"
                   />
                   <datalist id="especialistas-ti-list">
-                    <option value="Bryan Alexis Mango (BT)" />
-                    <option value="Anthony Luque (AL)" />
-                    <option value="Rafael Ramirez Quiroz (RQ)" />
-                    <option value="MBA Mg. Ing. René Alonso Nieto Valencia (CAB Chair)" />
+                    {Array.from(
+                      new Set([
+                        ...(user?.nombre_completo ? [user.nombre_completo] : []),
+                        ...tickets.map(t => t.asignadoA).filter((n): n is string => Boolean(n && n.trim())),
+                      ])
+                    ).map(nombre => (
+                      <option key={nombre} value={nombre} />
+                    ))}
                   </datalist>
                 </div>
               </div>
@@ -4529,51 +4473,37 @@ export const TIPortalPage: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveJiraConfig} className="p-6 space-y-3">
+            <div className="p-6 space-y-4">
               {jiraTestMessage && (
                 <div className="p-3 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl font-medium">
                   {jiraTestMessage}
                 </div>
               )}
 
-              <div>
-                <label className="block font-bold text-stone-700 uppercase mb-1">Dominio Jira</label>
-                <input
-                  type="text"
-                  value={formJiraDomain}
-                  onChange={(e) => setFormJiraDomain(e.target.value)}
-                  className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-white text-stone-900"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-stone-700 uppercase mb-1">Email Atlassian</label>
-                <input
-                  type="email"
-                  value={formJiraEmail}
-                  onChange={(e) => setFormJiraEmail(e.target.value)}
-                  className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-white text-stone-900"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-stone-700 uppercase mb-1">API Token</label>
-                <input
-                  type="password"
-                  value={formJiraToken}
-                  onChange={(e) => setFormJiraToken(e.target.value)}
-                  className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-white text-stone-900"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-stone-700 uppercase mb-1">Project Key</label>
-                <input
-                  type="text"
-                  value={formJiraProject}
-                  onChange={(e) => setFormJiraProject(e.target.value)}
-                  className="w-full p-2.5 rounded-xl border border-[#E6DFD5] bg-white font-mono text-stone-900"
-                />
+              <div className="p-3.5 rounded-xl bg-white border border-[#E6DFD5] space-y-2">
+                <p className="text-[11px] text-stone-500">
+                  Por seguridad, las credenciales de Jira Cloud viven únicamente en las variables de entorno del servidor (<code className="font-mono">.env</code>) y nunca se almacenan en el navegador.
+                </p>
+                <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+                  <div>
+                    <span className="text-[10px] font-bold text-stone-500 uppercase block">Estado</span>
+                    <span className={`font-bold ${jiraConfig.configured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {jiraConfig.configured ? 'Configurado en servidor' : 'No configurado'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-stone-500 uppercase block">Proyecto</span>
+                    <span className="font-mono font-bold text-stone-800">{jiraConfig.project_key || '—'}</span>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-[10px] font-bold text-stone-500 uppercase block">Dominio</span>
+                    <span className="font-mono text-stone-800">{jiraConfig.domain || '—'}</span>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-[10px] font-bold text-stone-500 uppercase block">Cuenta configurada</span>
+                    <span className="font-mono text-stone-800">{jiraConfig.email || '—'}</span>
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center justify-between pt-3 border-t border-stone-200">
@@ -4582,16 +4512,17 @@ export const TIPortalPage: React.FC = () => {
                   onClick={handleTestJiraConnection}
                   className="px-4 py-2 rounded-xl bg-blue-50 text-blue-800 border border-blue-300 font-bold hover:bg-blue-100 cursor-pointer"
                 >
-                  Probar Conexión
+                  Probar Conexión con Servidor
                 </button>
                 <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#8C6F55] text-white font-bold hover:bg-[#6D543F] cursor-pointer"
+                  type="button"
+                  onClick={() => setIsJiraModalOpen(false)}
+                  className="px-5 py-2 rounded-xl bg-stone-800 text-white font-bold hover:bg-stone-700 cursor-pointer"
                 >
-                  Guardar Configuración
+                  Cerrar
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         </div>
       )}
@@ -4612,7 +4543,7 @@ export const TIPortalPage: React.FC = () => {
                     {editingKdbArticle ? `Editar Artículo ${editingKdbArticle.codigo}` : 'Nuevo Artículo de Base de Conocimiento (KDB)'}
                   </h3>
                   <p className="text-[11px] text-[#C9B29B]">
-                    Registro en MySQL (<code className="font-mono">ti_kdb_articulos</code>) y vinculación con Jira Cloud ({jiraConfig.projectKey || 'KAN'})
+                    Registro en BD (<code className="font-mono">ti_kdb_articulos</code>){jiraConfig.project_key ? ` · Jira (${jiraConfig.project_key})` : ''}
                   </p>
                 </div>
               </div>
@@ -4773,7 +4704,7 @@ export const TIPortalPage: React.FC = () => {
                     Registrar Nuevo Ticket / Solicitud de Cambio (RFC)
                   </h3>
                   <p className="text-[11px] text-[#C9B29B]">
-                    Creación simultánea en MySQL (<code className="font-mono">ti_tickets</code>) y Atlassian Jira Cloud ({jiraConfig.projectKey || 'KAN'})
+                    Registro en BD (<code className="font-mono">ti_tickets</code>){jiraConfig.project_key ? ` · Jira (${jiraConfig.project_key})` : ''}
                   </p>
                 </div>
               </div>

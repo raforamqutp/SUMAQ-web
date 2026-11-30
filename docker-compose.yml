@@ -1,19 +1,19 @@
 services:
   # ============================================================================
-  # 1. BASE DE DATOS MASTER (PRINCIPAL - TRANSACCIONES Y ESCRITURAS)
+  # 1. BASE DE DATOS MASTER (PRINCIPAL - ESCRITURAS Y BINLOG)
   # ============================================================================
   mysql-master:
     image: mysql:8.0
     container_name: sumaq-mysql-master
     restart: always
     environment:
-      MYSQL_ROOT_PASSWORD: "123456"
-      MYSQL_DATABASE: "sumaq_spa"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-SumaqDevRoot2026!}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-sumaq_spa}"
     command: >
       --server-id=1
       --log-bin=mysql-bin
       --binlog-format=ROW
-      --binlog-do-db=sumaq_spa
+      --binlog-do-db=${MYSQL_DATABASE:-sumaq_spa}
       --default-authentication-plugin=mysql_native_password
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
@@ -24,28 +24,28 @@ services:
       - ./database/03_sumaq_spa_full_dump.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
       - ./database/init_master_repl.sql:/docker-entrypoint-initdb.d/02_repl.sql:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p123456"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 15
     networks:
       - sumaq-net
 
   # ============================================================================
-  # 2. BASE DE DATOS SLAVE (RÉPLICA - LECTURAS Y ALTA DISPONIBILIDAD)
+  # 2. BASE DE DATOS SLAVE (RÉPLICA HOT-STANDBY - LECTURAS Y FAILOVER)
   # ============================================================================
   mysql-slave:
     image: mysql:8.0
     container_name: sumaq-mysql-slave
     restart: always
     environment:
-      MYSQL_ROOT_PASSWORD: "123456"
-      MYSQL_DATABASE: "sumaq_spa"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-SumaqDevRoot2026!}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-sumaq_spa}"
     command: >
       --server-id=2
       --relay-log=mysql-relay-bin
       --read-only=1
-      --replicate-do-db=sumaq_spa
+      --replicate-do-db=${MYSQL_DATABASE:-sumaq_spa}
       --replica-skip-errors=1062,1032
       --default-authentication-plugin=mysql_native_password
       --character-set-server=utf8mb4
@@ -58,19 +58,85 @@ services:
     depends_on:
       mysql-master:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
+      interval: 5s
+      timeout: 5s
+      retries: 15
     networks:
       - sumaq-net
 
   # ============================================================================
-  # 2.5. SERVIDOR DE CACHÉ EN MEMORIA (REDIS - PLAN DE RENDIMIENTO ITIL)
+  # 2.1. AUTO-ENLACE DE REPLICACIÓN MASTER -> SLAVE (IDEMPOTENTE AL ARRANCAR)
+  # ============================================================================
+  mysql-repl-init:
+    image: mysql:8.0
+    container_name: sumaq-mysql-repl-init
+    restart: "no"
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-SumaqDevRoot2026!}"
+      MYSQL_REPL_USER: "${MYSQL_REPL_USER:-repl_user}"
+      MYSQL_REPL_PASSWORD: "${MYSQL_REPL_PASSWORD:-ReplSumaq2026Secure!}"
+    depends_on:
+      mysql-master:
+        condition: service_healthy
+      mysql-slave:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        echo "[repl-init] Verificando estado actual de replicación en mysql-slave..."
+        IO_RUN=$$(mysql -h mysql-slave -u root -p"$$MYSQL_ROOT_PASSWORD" -e "SHOW REPLICA STATUS\G" | awk -F': ' '/Replica_IO_Running:/ {print $$2}' | tr -d '[:space:]')
+        SQL_RUN=$$(mysql -h mysql-slave -u root -p"$$MYSQL_ROOT_PASSWORD" -e "SHOW REPLICA STATUS\G" | awk -F': ' '/Replica_SQL_Running:/ {print $$2}' | tr -d '[:space:]')
+        if [ "$$IO_RUN" = "Yes" ] && [ "$$SQL_RUN" = "Yes" ]; then
+          echo "[repl-init] Replicación ya activa (IO=Yes, SQL=Yes)."
+          exit 0
+        fi
+        echo "[repl-init] Garantizando usuario de replicación en mysql-master..."
+        mysql -h mysql-master -u root -p"$$MYSQL_ROOT_PASSWORD" -e "
+          CREATE USER IF NOT EXISTS '$$MYSQL_REPL_USER'@'%' IDENTIFIED WITH mysql_native_password BY '$$MYSQL_REPL_PASSWORD';
+          GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '$$MYSQL_REPL_USER'@'%';
+          FLUSH PRIVILEGES;"
+        STATUS_LINE=$$(mysql -h mysql-master -u root -p"$$MYSQL_ROOT_PASSWORD" -N -e "SHOW MASTER STATUS" | head -n 1)
+        BINLOG_FILE=$$(echo "$$STATUS_LINE" | awk '{print $$1}')
+        BINLOG_POS=$$(echo "$$STATUS_LINE" | awk '{print $$2}')
+        echo "[repl-init] Enlazando mysql-slave -> mysql-master ($$BINLOG_FILE @ $$BINLOG_POS)..."
+        mysql -h mysql-slave -u root -p"$$MYSQL_ROOT_PASSWORD" -e "
+          STOP REPLICA;
+          RESET REPLICA ALL;
+          CHANGE REPLICATION SOURCE TO
+            SOURCE_HOST='mysql-master',
+            SOURCE_PORT=3306,
+            SOURCE_USER='$$MYSQL_REPL_USER',
+            SOURCE_PASSWORD='$$MYSQL_REPL_PASSWORD',
+            SOURCE_LOG_FILE='$$BINLOG_FILE',
+            SOURCE_LOG_POS=$$BINLOG_POS,
+            GET_SOURCE_PUBLIC_KEY=1;
+          START REPLICA;"
+        sleep 2
+        mysql -h mysql-slave -u root -p"$$MYSQL_ROOT_PASSWORD" -e "SHOW REPLICA STATUS\G" | grep -E "Replica_IO_Running|Replica_SQL_Running|Seconds_Behind_Source"
+    networks:
+      - sumaq-net
+
+  # ============================================================================
+  # 2.5. SERVIDOR DE CACHÉ EN MEMORIA (REDIS CON PERSISTENCIA AOF)
   # ============================================================================
   redis:
     image: redis:7-alpine
     container_name: sumaq-redis
     restart: always
-    command: redis-server --appendonly yes
+    command: redis-server --appendonly yes --appendfsync everysec
     ports:
       - "6379:6379"
+    volumes:
+      - redis_aof_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     networks:
       - sumaq-net
 
@@ -84,33 +150,104 @@ services:
     container_name: sumaq-backend
     restart: always
     environment:
-      DEBUG: "False"
-      SECRET_KEY: "sumaq-spa-insecure-secret-key-development-2026-prod-ready"
-      ALLOWED_HOSTS: "localhost,127.0.0.1,backend,frontend,0.0.0.0,68.155.146.110,*"
+      DEBUG: "${DJANGO_DEBUG:-False}"
+      SECRET_KEY: "${DJANGO_SECRET_KEY:-sumaq-dev-change-in-env-2026}"
+      ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,backend,frontend}"
       DB_ENGINE: "mysql"
-      DB_NAME: "sumaq_spa"
+      DB_NAME: "${MYSQL_DATABASE:-sumaq_spa}"
       DB_USER: "root"
-      DB_PASSWORD: "123456"
+      DB_PASSWORD: "${MYSQL_ROOT_PASSWORD:-SumaqDevRoot2026!}"
       DB_HOST: "mysql-master"
       DB_PORT: "3306"
+      DB_REPLICA_HOST: "mysql-slave"
+      DB_REPLICA_PORT: "3306"
       REDIS_HOST: "redis"
       REDIS_PORT: "6379"
-      CORS_ALLOWED_ORIGINS: "http://localhost,http://localhost:80,http://127.0.0.1,http://127.0.0.1:80,http://localhost:5173"
-      INIT_DB_SEED: "false"
-      JIRA_BASE_URL: "${JIRA_BASE_URL:-https://sumaq-dev.atlassian.net}"
-      JIRA_USER_EMAIL: "${JIRA_USER_EMAIL:-rafaelramirez.utp@gmail.com}"
-      JIRA_PROJECT_KEY: "${JIRA_PROJECT_KEY:-KAN}"
-      JIRA_API_TOKEN: "${JIRA_API_TOKEN:-ATATT3xFfGF08u8nxmTYWYA6tO8DXXnlt-VwiaRooWs_U6BVL91xLOvnbB0JvZ3V-WqEQ2UIpnyQTo5ry8-4KlViLK3OnIXF527t4wT6jdFk2RZ38iiYZGyADe9_KzeovB9N7eZaBLBG0nVquqVhKd-nU32-4BKyLkx7oNVqnYMS6WrHyF7ZTGc=E4530C32}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost,http://localhost:80,http://127.0.0.1,http://localhost:5173}"
+      INIT_DB_SEED: "${INIT_DB_SEED:-false}"
+      BACKUP_ENCRYPTION_KEY: "${BACKUP_ENCRYPTION_KEY:-}"
+      BACKUP_PRIMARY_DIR: "/backups/primary"
+      BACKUP_SECONDARY_DIR: "/backups/secondary_mirror"
+      BACKUP_OFFSITE_DIR: "/backups/offsite_cloud_sync"
+      BACKUP_OFFSITE_AZURE_SAS_URL: "${BACKUP_OFFSITE_AZURE_SAS_URL:-}"
+      FRONTEND_HEALTH_URL: "http://frontend:80/"
+      JIRA_BASE_URL: "${JIRA_BASE_URL:-}"
+      JIRA_USER_EMAIL: "${JIRA_USER_EMAIL:-}"
+      JIRA_PROJECT_KEY: "${JIRA_PROJECT_KEY:-}"
+      JIRA_API_TOKEN: "${JIRA_API_TOKEN:-}"
     ports:
       - "8000:8000"
     volumes:
       - backend_media:/app/media
       - backend_static:/app/staticfiles
+      # Regla 3-2-1: Copia 1 en disco del host (visible en ./database/backups/primary),
+      # Copia 2 en volumen Docker independiente (backup_secondary_mirror -> st_dev distinto),
+      # Copia 3 en volumen/carpeta de sincronización externa + Azure Blob SAS opcional
+      - ./database/backups/primary:/backups/primary
+      - backup_secondary_mirror:/backups/secondary_mirror
+      - ./database/backups/offsite_cloud_sync:/backups/offsite_cloud_sync
     depends_on:
       mysql-master:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sumaq-net
+
+  # ============================================================================
+  # 3.5. PLANIFICADOR AUTOMÁTICO DE RESPALDOS 3-2-1 (RPO <= 15 MIN)
+  # ============================================================================
+  backup-scheduler:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sumaq-backup-scheduler
+    restart: always
+    environment:
+      DEBUG: "False"
+      SECRET_KEY: "${DJANGO_SECRET_KEY:-sumaq-dev-change-in-env-2026}"
+      DB_ENGINE: "mysql"
+      DB_NAME: "${MYSQL_DATABASE:-sumaq_spa}"
+      DB_USER: "root"
+      DB_PASSWORD: "${MYSQL_ROOT_PASSWORD:-SumaqDevRoot2026!}"
+      DB_HOST: "mysql-master"
+      DB_PORT: "3306"
+      DB_REPLICA_HOST: "mysql-slave"
+      DB_REPLICA_PORT: "3306"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      BACKUP_ENCRYPTION_KEY: "${BACKUP_ENCRYPTION_KEY:-}"
+      BACKUP_PRIMARY_DIR: "/backups/primary"
+      BACKUP_SECONDARY_DIR: "/backups/secondary_mirror"
+      BACKUP_OFFSITE_DIR: "/backups/offsite_cloud_sync"
+      BACKUP_OFFSITE_AZURE_SAS_URL: "${BACKUP_OFFSITE_AZURE_SAS_URL:-}"
+    volumes:
+      - ./database/backups/primary:/backups/primary
+      - backup_secondary_mirror:/backups/secondary_mirror
+      - ./database/backups/offsite_cloud_sync:/backups/offsite_cloud_sync
+    depends_on:
+      backend:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        echo "[backup-scheduler] Activo: ejecutando respaldo incremental cada 15 minutos y completo cada 24 horas."
+        CYCLE=0
+        while true; do
+          if [ $$((CYCLE % 96)) -eq 0 ]; then
+            python manage.py run_backup_321 --tipo COMPLETO --verify || true
+          else
+            python manage.py run_backup_321 --tipo INCREMENTAL --verify || true
+          fi
+          CYCLE=$$((CYCLE + 1))
+          sleep 900
+        done
     networks:
       - sumaq-net
 
@@ -136,22 +273,20 @@ services:
     networks:
       - sumaq-net
 
-# ==============================================================================
-# VOLÚMENES PERSISTENTES
-# ==============================================================================
 volumes:
   master_db_data:
     driver: local
   slave_db_data:
+    driver: local
+  redis_aof_data:
+    driver: local
+  backup_secondary_mirror:
     driver: local
   backend_media:
     driver: local
   backend_static:
     driver: local
 
-# ==============================================================================
-# RED INTERNA AISLADA
-# ==============================================================================
 networks:
   sumaq-net:
     driver: bridge

@@ -64,21 +64,25 @@ export const SupportWidget: React.FC = () => {
 
     setLoading(true);
     try {
-      const created = await TicketStore.createTicket({
+      const res = await TicketStore.createTicket({
         tipo,
         prioridad,
         modulo,
         asunto,
         descripcion,
-        solicitanteNombre: user?.nombre_completo || 'Usuario Sumaq',
-        solicitanteEmail: user?.email || 'usuario@sumaqspa.com',
-        solicitanteRol: user?.rol || 'TERAPEUTA',
+        solicitanteNombre: user?.nombre_completo || '',
+        solicitanteEmail: user?.email || '',
+        solicitanteRol: user?.rol || '',
         areaCambio: tipo === 'SOLICITUD_CAMBIO' ? areaCambio : undefined,
         ventanaMantenimiento: tipo === 'SOLICITUD_CAMBIO' ? ventanaMantenimiento : undefined,
         planRollback: tipo === 'SOLICITUD_CAMBIO' ? planRollback : undefined
       });
 
-      setSuccessMessage(`¡Ticket ${created.id} generado exitosamente!`);
+      if (res.queued_offline) {
+        setSuccessMessage(res.message || 'Sin conexión: ticket guardado en cola offline para sincronización automática.');
+      } else if (res.ticket) {
+        setSuccessMessage(`Ticket ${res.ticket.id} generado.`);
+      }
       setAsunto('');
       setDescripción('');
       setActiveTab('list');

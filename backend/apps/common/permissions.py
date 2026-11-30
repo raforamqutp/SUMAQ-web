@@ -2,6 +2,19 @@ from rest_framework.permissions import BasePermission
 
 
 ### RIESGO: RBAC estricto con ProtectedRoute y permisos por rol en Django
+class IsTIOrAdminUserRole(BasePermission):
+    """
+    Permite acceso únicamente a usuarios autenticados activos con rol SOPORTE_TI o ADMIN.
+    """
+    def has_permission(self, request, view):
+        return bool(
+            request.user and
+            request.user.is_authenticated and
+            request.user.rol in ['ADMIN', 'SOPORTE_TI'] and
+            request.user.activo
+        )
+
+
 class IsAdminUserRole(BasePermission):
     """
     Permite acceso únicamente a usuarios con rol ADMIN.

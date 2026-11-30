@@ -10,12 +10,11 @@ export type TipoCambio = 'NORMAL' | 'EMERGENCIA' | 'ESTANDAR';
 
 export type ImpactoRiesgo = 'BAJO' | 'MEDIO' | 'ALTO';
 
-export interface JiraConfig {
-  enabled: boolean;
+export interface JiraServerConfigStatus {
+  configured: boolean;
   domain: string;
   email: string;
-  apiToken: string;
-  projectKey: string;
+  project_key: string;
 }
 
 export interface Ticket {
@@ -44,7 +43,6 @@ export interface Ticket {
   kdbCodigo?: string;
   kdb_codigo?: string;
 
-  // ITIL v4 Change Management (Semana 11)
   areaCambio?: AreaCambio;
   tipoCambio?: TipoCambio;
   impactoRiesgo?: ImpactoRiesgo;
@@ -54,7 +52,6 @@ export interface Ticket {
   cabActa?: string;
   cabFechaAprobacion?: string;
 }
-
 
 export interface IncidenciaModuloStat {
   modulo: string;
@@ -112,7 +109,7 @@ export interface TecnicoMatrizRow {
   resueltos: number;
   en_curso: number;
   is_cab?: boolean;
-  sla_pct?: number;
+  sla_pct: number | null;
 }
 
 export interface ITILDashboardMetrics {
@@ -122,7 +119,7 @@ export interface ITILDashboardMetrics {
   pendientes_aprobacion: number;
   aprobados: number;
   resueltos: number;
-  sla_cumplimiento_porcentaje: number;
+  sla_cumplimiento_porcentaje: number | null;
   total_rfcs: number;
   rfcs_aprobados: number;
   rfcs_pendientes: number;
@@ -212,53 +209,59 @@ export interface MonitoringEvent {
   created_at?: string;
 }
 
-export interface PoliticaMonitoreo {
+export interface MonitoringPolicyItem {
+  id: number;
+  codigo: string;
   metrica: string;
   componente: string;
-  umbral_info: string;
-  umbral_warning: string;
-  umbral_error: string;
-  umbral_critical: string;
-  intervalo: string;
+  unidad: string;
+  umbral_info_max: number;
+  umbral_warning_max: number;
+  umbral_error_max: number;
+  intervalo_seg: number;
+  activo: boolean;
+  updated_at?: string;
 }
 
 export interface MonitoringHealthResponse {
   timestamp: string;
   servicios: {
-    database: {
-      nombre: string;
-      engine: string;
+    cpu: {
       online: boolean;
-      latencia_ms: number;
+      used_pct: number | null;
+      cores: number | null;
       nivel: MonitoringEventLevel;
-      umbral: string;
-      registros_ti: number;
+    };
+    database: {
+      online: boolean;
+      engine: string;
+      latency_ms: number | null;
+      nivel: MonitoringEventLevel;
     };
     memory: {
-      nombre: string;
-      used_pct: number;
-      used_gb: number;
-      total_gb: number;
-      free_gb: number;
+      online: boolean;
+      used_pct: number | null;
+      used_gb: number | null;
+      total_gb: number | null;
+      free_gb: number | null;
       nivel: MonitoringEventLevel;
-      umbral: string;
     };
     disk: {
-      nombre: string;
-      used_pct: number;
-      used_gb: number;
-      total_gb: number;
-      free_gb: number;
+      online: boolean;
+      used_pct: number | null;
+      used_gb: number | null;
+      total_gb: number | null;
+      free_gb: number | null;
       nivel: MonitoringEventLevel;
-      umbral: string;
     };
     cache_api: {
-      nombre: string;
       online: boolean;
-      redis_socket: boolean;
-      latencia_ms: number;
+      configurado: boolean;
+      latency_ms: number | null;
+      aof_enabled: boolean;
+      persistencia: string;
+      detalle: string;
       nivel: MonitoringEventLevel;
-      umbral: string;
     };
   };
   resumen_eventos: {
@@ -271,21 +274,31 @@ export interface MonitoringHealthResponse {
     activos: number;
     mitigados: number;
   };
-  politicas_monitoreo: PoliticaMonitoreo[];
+  politicas_monitoreo: MonitoringPolicyItem[];
 }
 
 export interface ContinuityBackupRecordItem {
   id: number;
   codigo: string;
   tipo: string;
+  base_backup_codigo?: string | null;
   recurso: string;
   archivo_nombre: string;
+  archivo_ruta: string;
+  ruta_secundaria: string;
+  ruta_offsite: string;
   tamano_kb: number;
+  registros_respaldados: number;
   checksum_sha256: string;
   cifrado: boolean;
+  algoritmo_cifrado: string;
   copia_local: boolean;
   copia_medio_secundario: boolean;
   copia_externa_offsite: boolean;
+  medio_secundario_distinto: boolean;
+  offsite_externo_real: boolean;
+  binlog_file?: string;
+  binlog_position?: number | null;
   estado: string;
   observaciones: string;
   created_at: string;
@@ -301,49 +314,82 @@ export interface DrpDrillItem {
   rto_objetivo_min: number;
   rpo_objetivo_min: number;
   detalle_ejecucion: string;
+  evidencia_json?: Record<string, any>;
   responsable: string;
   created_at: string;
 }
 
+export interface CriticalServiceRuntimeItem {
+  id: number;
+  codigo: string;
+  servicio: string;
+  criticidad: string;
+  criticidad_raw: string;
+  rto_objetivo_min: number;
+  rpo_objetivo_min: number;
+  rto: string;
+  rpo: string;
+  estrategia: string;
+  tipo_sonda: string;
+  target_url: string;
+  estado: string;
+  online: boolean;
+  latencia_ms: number | null;
+  detalle_sonda: string;
+  ultima_medicion: string;
+}
+
 export interface ContinuityOverviewResponse {
-  disponibilidad_objetivo: string;
+  disponibilidad_real_pct: number | null;
+  chequeos_ok: number;
+  chequeos_total: number;
   rto_max_minutos: number;
   rpo_objetivo_minutos: number;
   rpo_actual_minutos: number | null;
   regla_321_cumplida: boolean;
+  regla_321_copias_locales_ok: boolean;
   cluster_ha: {
-    master: { nombre: string; online: boolean; latencia_ms: number; rol: string };
+    master: { nombre: string; online: boolean; latencia_ms: number | null; rol: string; detalle: string };
     replica: {
       nombre: string;
       configurado: boolean;
       online: boolean;
-      latencia_ms: number;
+      sincronizada: boolean;
+      latencia_ms: number | null;
       io_running: string;
       sql_running: string;
-      seconds_behind_master: number;
+      seconds_behind_master: number | null;
       rol: string;
+      detalle: string;
     };
-    redis: { nombre: string; online: boolean; latencia_ms: number; persistencia: string };
-    router_ha: { activo: boolean; failover_conmutado: boolean; politica: string };
+    redis: {
+      nombre: string;
+      configurado: boolean;
+      online: boolean;
+      latencia_ms: number | null;
+      aof_enabled: boolean;
+      persistencia: string;
+      detalle: string;
+    };
+    router_ha: {
+      activo: boolean;
+      failover_conmutado: boolean;
+      politica: string;
+    };
   };
-  servicios_criticos: Array<{
-    id: number;
-    servicio: string;
-    criticidad: string;
-    rto: string;
-    rpo: string;
-    estado: string;
-    estrategia: string;
-  }>;
+  servicios_criticos: CriticalServiceRuntimeItem[];
   respaldos: ContinuityBackupRecordItem[];
   simulacros_drp: DrpDrillItem[];
   matriz_eventos_drp: Array<{
+    id: number;
+    codigo: string;
     evento: string;
     tipo: string;
     responsable: string;
     accion: string;
     tiempo_maximo: string;
+    paso_runbook: string;
+    orden: number;
   }>;
-  runbook_8_pasos: string[];
+  runbook_pasos: string[];
 }
-

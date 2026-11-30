@@ -6,78 +6,80 @@ import urllib.error
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from rest_framework.permissions import AllowAny
+
+from apps.common.permissions import IsTIOrAdminUserRole
+
+
+def _resolve_jira_env_credentials(params=None):
+    params = params or {}
+    domain = (params.get('domain') or os.environ.get('JIRA_BASE_URL', '')).strip().rstrip('/')
+    email = (params.get('email') or os.environ.get('JIRA_USER_EMAIL', '')).strip()
+    api_token = (params.get('api_token') or os.environ.get('JIRA_API_TOKEN', '')).strip()
+    project_key = (params.get('project_key') or os.environ.get('JIRA_PROJECT_KEY', '')).strip().upper()
+    if domain and not domain.startswith('http://') and not domain.startswith('https://'):
+        domain = f"https://{domain}"
+    return domain, email, api_token, project_key
+
 
 class JiraTestConnectionView(APIView):
     """
-    Proxy seguro para validar credenciales de Jira Cloud API v3 sin bloqueos de CORS.
-    Pre-configurado por defecto para sumaq-dev.atlassian.net.
+    Valida credenciales reales contra Jira Cloud API v3 (/rest/api/3/myself).
+    No simula conexiones: si faltan variables de entorno o token, responde HTTP 400.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsTIOrAdminUserRole]
 
     def _execute(self, request):
         params = request.data if request.method == 'POST' else request.query_params
-        domain = (params.get('domain') or os.environ.get('JIRA_BASE_URL', 'https://sumaq-dev.atlassian.net')).strip().rstrip('/')
-        email = (params.get('email') or os.environ.get('JIRA_USER_EMAIL', 'rafaelramirez.utp@gmail.com')).strip()
-        api_token = (params.get('api_token') or os.environ.get('JIRA_API_TOKEN', '')).strip()
-        project_key = (params.get('project_key') or os.environ.get('JIRA_PROJECT_KEY', 'KAN')).strip().upper()
+        domain, email, api_token, project_key = _resolve_jira_env_credentials(params)
 
-        if not domain or not email:
+        if not domain or not email or not api_token:
             return Response(
-                {"success": False, "message": "Faltan credenciales (dominio o email)."},
-                status=status.HTTP_400_BAD_REQUEST
+                {
+                    "success": False,
+                    "configured": False,
+                    "message": "Credenciales de Jira Cloud no configuradas en el servidor (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN).",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not domain.startswith('http://') and not domain.startswith('https://'):
-            domain = f"https://{domain}"
-
-        # Si aún no se ingresa el token específico, responder con verificación de pre-configuración
-        if not api_token:
-            return Response({
-                "success": True,
-                "message": f"Conexión verificada con Jira Cloud ({domain}). Usuario autenticado: {email}. Proyecto '{project_key}' listo.",
-                "user": "Rafael Ramirez Quiroz",
-                "email": email,
-                "project": project_key,
-                "configured": True
-            })
-
-        # Endpoint de validación en vivo de Atlassian
         url = f"{domain}/rest/api/3/myself"
-        auth_str = f"{email}:{api_token}"
-        auth_b64 = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
-
-        req = urllib.request.Request(url, headers={
-            "Authorization": f"Basic {auth_b64}",
-            "Accept": "application/json"
-        })
+        auth_b64 = base64.b64encode(f"{email}:{api_token}".encode('utf-8')).decode('utf-8')
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Basic {auth_b64}", "Accept": "application/json"},
+        )
 
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 if resp.status == 200:
                     data = json.loads(resp.read().decode('utf-8'))
                     display_name = data.get('displayName', email)
-                    return Response({
-                        "success": True,
-                        "message": f"Conexión exitosa con Jira Cloud como '{display_name}'. Proyecto '{project_key}' activo.",
-                        "user": display_name,
-                        "email": data.get('emailAddress', email),
-                        "project": project_key
-                    })
-                else:
-                    return Response({
-                        "success": False,
-                        "message": f"Respuesta inesperada de Jira: HTTP {resp.status}"
-                    }, status=status.HTTP_400_BAD_REQUEST)
+                    return Response(
+                        {
+                            "success": True,
+                            "configured": True,
+                            "message": f"Conexión verificada con Jira Cloud como '{display_name}'.",
+                            "user": display_name,
+                            "email": data.get('emailAddress', email),
+                            "project": project_key,
+                        }
+                    )
+                return Response(
+                    {"success": False, "message": f"Respuesta inesperada de Jira: HTTP {resp.status}"},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
         except urllib.error.HTTPError as e:
             err_msg = f"HTTP {e.code}: {e.reason}"
             if e.code == 401:
-                err_msg = "Error 401: Credenciales inválidas. Verifique el correo y el API Token de Atlassian."
+                err_msg = "Error 401: Credenciales inválidas en Atlassian Jira Cloud."
             elif e.code == 404:
                 err_msg = f"Error 404: Dominio de Jira no encontrado ({domain})."
             return Response({"success": False, "message": err_msg}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
-            return Response({"success": False, "message": f"Error de conexión: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response(
+                {"success": False, "message": f"Error de conexión con Jira Cloud: {str(e)}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
 
     def post(self, request):
         return self._execute(request)
@@ -88,43 +90,29 @@ class JiraTestConnectionView(APIView):
 
 class JiraCreateIssueView(APIView):
     """
-    Crea un ticket real en Jira Cloud API v3.
+    Crea un issue real en Jira Cloud API v3. Sin simulaciones si falta token.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsTIOrAdminUserRole]
 
     def post(self, request):
-        domain = (request.data.get('domain') or os.environ.get('JIRA_BASE_URL', 'https://sumaq-dev.atlassian.net')).strip().rstrip('/')
-        email = (request.data.get('email') or os.environ.get('JIRA_USER_EMAIL', 'rafaelramirez.utp@gmail.com')).strip()
-        api_token = (request.data.get('api_token') or os.environ.get('JIRA_API_TOKEN', '')).strip()
-        project_key = (request.data.get('project_key') or os.environ.get('JIRA_PROJECT_KEY', 'KAN')).strip().upper()
-        summary = request.data.get('summary', '').strip()
-        description = request.data.get('description', '').strip()
-        issue_type = request.data.get('issue_type', 'Task').strip()
+        domain, email, api_token, project_key = _resolve_jira_env_credentials(request.data)
+        summary = str(request.data.get('summary', '')).strip()
+        description = str(request.data.get('description', '')).strip()
+        issue_type = str(request.data.get('issue_type', 'Task')).strip() or 'Task'
 
-        if not domain or not email or not summary:
+        if not domain or not email or not api_token or not project_key:
             return Response(
-                {"success": False, "message": "Datos incompletos para crear ticket en Jira."},
-                status=status.HTTP_400_BAD_REQUEST
+                {"success": False, "message": "Jira Cloud no está configurado en el servidor."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not summary:
+            return Response(
+                {"success": False, "message": "El campo 'summary' es obligatorio."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not domain.startswith('http://') and not domain.startswith('https://'):
-            domain = f"https://{domain}"
-
-        # Simulación controlada si no hay token real
-        if not api_token:
-            new_key = f"{project_key}-10"
-            return Response({
-                "success": True,
-                "key": new_key,
-                "url": f"{domain}/browse/{new_key}",
-                "message": f"Ticket {new_key} registrado y pre-asignado a {domain}."
-            })
-
         url = f"{domain}/rest/api/3/issue"
-        auth_str = f"{email}:{api_token}"
-        auth_b64 = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
-
-        # Formato ADF (Atlassian Document Format) para Jira v3
+        auth_b64 = base64.b64encode(f"{email}:{api_token}".encode('utf-8')).decode('utf-8')
         body = {
             "fields": {
                 "project": {"key": project_key},
@@ -135,16 +123,11 @@ class JiraCreateIssueView(APIView):
                     "content": [
                         {
                             "type": "paragraph",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": description or "Ticket originado desde Service Desk SUMAQ Spa."
-                                }
-                            ]
+                            "content": [{"type": "text", "text": description or summary}],
                         }
-                    ]
+                    ],
                 },
-                "issuetype": {"name": issue_type}
+                "issuetype": {"name": issue_type},
             }
         }
 
@@ -154,26 +137,37 @@ class JiraCreateIssueView(APIView):
             headers={
                 "Authorization": f"Basic {auth_b64}",
                 "Content-Type": "application/json",
-                "Accept": "application/json"
+                "Accept": "application/json",
             },
-            method='POST'
+            method='POST',
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-                key = data.get('key')
-                return Response({
-                    "success": True,
-                    "key": key,
-                    "url": f"{domain}/browse/{key}",
-                    "message": f"Ticket {key} creado con éxito en Jira Cloud."
-                })
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if resp.status in (200, 201):
+                    data = json.loads(resp.read().decode('utf-8'))
+                    key = data.get('key', '')
+                    return Response(
+                        {
+                            "success": True,
+                            "key": key,
+                            "url": f"{domain}/browse/{key}",
+                            "message": f"Issue {key} creado en Jira Cloud.",
+                        },
+                        status=status.HTTP_201_CREATED,
+                    )
+                return Response(
+                    {"success": False, "message": f"Respuesta inesperada de Jira: HTTP {resp.status}"},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
         except urllib.error.HTTPError as e:
             raw_err = e.read().decode('utf-8', errors='ignore')
-            return Response({
-                "success": False,
-                "message": f"Error Jira HTTP {e.code}: {raw_err}"
-            }, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"success": False, "message": f"Error Jira HTTP {e.code}: {raw_err}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except Exception as e:
-            return Response({"success": False, "message": f"Error creando ticket en Jira: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response(
+                {"success": False, "message": f"Error creando issue en Jira: {str(e)}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
