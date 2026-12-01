@@ -165,6 +165,7 @@ def test_telemetria_real_psutil_y_captura_en_bd():
 
 @pytest.mark.django_db
 def test_idempotencia_real_evita_duplicados():
+    import uuid
     client, _ = _ti_client()
     payload = {
         'tipo': 'INCIDENCIA',
@@ -173,7 +174,7 @@ def test_idempotencia_real_evita_duplicados():
         'asunto': 'Cobro interrumpido por corte de red',
         'descripcion': 'Reintento automático tras reconexión',
     }
-    headers = {'HTTP_X_IDEMPOTENCY_KEY': 'test-uuid-offline-real-001'}
+    headers = {'HTTP_X_IDEMPOTENCY_KEY': f'test-uuid-offline-{uuid.uuid4().hex[:12]}'}
     r1 = client.post('/api/ti/tickets/', payload, format='json', **headers)
     r2 = client.post('/api/ti/tickets/', payload, format='json', **headers)
     assert r1.status_code == 201
