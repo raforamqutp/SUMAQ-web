@@ -9,6 +9,7 @@ from rest_framework import status
 from django.db import connection
 from django.utils import timezone
 from django.http import HttpResponse
+from .telemetry import get_http_telemetry_summary
 
 
 def _probe_redis_stats():
@@ -88,6 +89,7 @@ class PrometheusMetricsView(APIView):
         disk = shutil.disk_usage(os.getcwd())
         disk_pct = round((disk.used / disk.total) * 100.0, 2) if disk.total > 0 else 0.0
         redis_stats = _probe_redis_stats()
+        http_stats = get_http_telemetry_summary()
 
         lines = [
             "# HELP sumaq_backend_up Estado del backend Django (1 = UP, 0 = DOWN)",
@@ -101,6 +103,18 @@ class PrometheusMetricsView(APIView):
             "# HELP sumaq_database_latency_ms Latencia real de consulta SELECT 1 en ms",
             "# TYPE sumaq_database_latency_ms gauge",
             f"sumaq_database_latency_ms {db_latency_ms}",
+            "",
+            "# HELP sumaq_http_response_time_ms Tiempo promedio real de respuesta HTTP API en ms",
+            "# TYPE sumaq_http_response_time_ms gauge",
+            f"sumaq_http_response_time_ms {http_stats['avg_response_time_ms']}",
+            "",
+            "# HELP sumaq_http_p95_response_time_ms Latencia real percentil 95 HTTP API en ms",
+            "# TYPE sumaq_http_p95_response_time_ms gauge",
+            f"sumaq_http_p95_response_time_ms {http_stats['p95_response_time_ms']}",
+            "",
+            "# HELP sumaq_throughput_req_per_sec Tasa real de peticiones por segundo (ventana 10s)",
+            "# TYPE sumaq_throughput_req_per_sec gauge",
+            f"sumaq_throughput_req_per_sec {http_stats['throughput_req_per_sec']}",
             "",
             "# HELP sumaq_cpu_usage_percent Utilizacion real de CPU del servidor",
             "# TYPE sumaq_cpu_usage_percent gauge",
