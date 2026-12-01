@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -11,7 +12,7 @@ from datetime import datetime
 
 import psutil
 from django.core.cache import cache
-from django.db import connection, models
+from django.db import close_old_connections, connection, models
 from django.db.models import Count
 from django.http import Http404
 from django.utils import timezone
@@ -394,6 +395,29 @@ def _auto_sync_from_jira(force: bool = False) -> dict:
     return {'synced': synced_count, 'total_jira': len(all_issues)}
 
 
+def _trigger_async_jira_sync() -> None:
+    """
+    Dispara la sincronización con Jira Cloud en un hilo en segundo plano (máx. 1 vez cada 60s)
+    para no bloquear las respuestas HTTP de /tickets/ o /metricas/ con esperas de red externa.
+    """
+    if _is_running_pytest() or not is_master_available():
+        return
+    if not _get_jira_config().get('configured'):
+        return
+    if not cache.add('sumaq_jira_auto_sync_ts', timezone.now().isoformat(), timeout=60):
+        return
+
+    def _worker():
+        try:
+            _auto_sync_from_jira(force=True)
+        except Exception:
+            pass
+        finally:
+            close_old_connections()
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 class TicketViewSet(viewsets.ModelViewSet):
     """
     ViewSet protegido por JWT/RBAC para Mesa de Ayuda y Control de Cambios (CAB).
@@ -427,7 +451,7 @@ class TicketViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if self.action == 'list' and user.rol in ('ADMIN', 'SOPORTE_TI'):
-            _auto_sync_from_jira(force=False)
+            _trigger_async_jira_sync()
         qs = super().get_queryset()
         if user.rol not in ('ADMIN', 'SOPORTE_TI'):
             qs = qs.filter(solicitante_email=user.email)
@@ -700,7 +724,7 @@ class TicketViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='metricas')
     def metricas(self, request):
-        _auto_sync_from_jira(force=False)
+        _trigger_async_jira_sync()
 
         total = Ticket.objects.count()
         abiertos = Ticket.objects.filter(estado=Ticket.Estado.ABIERTO).count()
