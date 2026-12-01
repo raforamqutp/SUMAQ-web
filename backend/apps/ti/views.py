@@ -1059,14 +1059,17 @@ def _measure_live_host_telemetry() -> dict:
     db_ok = True
     db_latency_ms = None
     db_engine = connection.vendor
-    try:
-        t0 = time.perf_counter()
-        with connection.cursor() as cur:
-            cur.execute('SELECT 1')
-            cur.fetchone()
-        db_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-    except Exception:
+    if not is_master_available():
         db_ok = False
+    else:
+        try:
+            t0 = time.perf_counter()
+            with connection.cursor() as cur:
+                cur.execute('SELECT 1')
+                cur.fetchone()
+            db_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        except Exception:
+            db_ok = False
 
     # 5. Redis / Caché real
     redis_info = _probe_redis_real()

@@ -1,5 +1,6 @@
 import time
 import socket
+import threading
 from django.conf import settings
 
 _HEALTH_CACHE = {"master_ok": True, "checked_at": 0.0}
@@ -7,7 +8,7 @@ _CACHE_TTL_SECONDS = 5.0
 
 
 def is_master_available(force: bool = False) -> bool:
-    """Verifica con caché corta (5s) si el nodo MySQL Master (default) responde."""
+    """Verifica con caché corta (5s) y timeout estricto (<= 0.8s) si MySQL Master (default) responde."""
     if 'replica' not in settings.DATABASES:
         return True
 
@@ -18,16 +19,22 @@ def is_master_available(force: bool = False) -> bool:
     db_cfg = settings.DATABASES.get('default', {})
     host = db_cfg.get('HOST', '127.0.0.1')
     port = int(db_cfg.get('PORT') or 3306)
-    ok = False
-    try:
-        with socket.create_connection((host, port), timeout=1.2):
-            ok = True
-    except Exception:
-        ok = False
+    res = {"ok": False}
 
-    _HEALTH_CACHE["master_ok"] = ok
-    _HEALTH_CACHE["checked_at"] = now
-    return ok
+    def _probe():
+        try:
+            with socket.create_connection((host, port), timeout=0.7):
+                res["ok"] = True
+        except Exception:
+            res["ok"] = False
+
+    t = threading.Thread(target=_probe, daemon=True)
+    t.start()
+    t.join(timeout=0.8)
+
+    _HEALTH_CACHE["master_ok"] = res["ok"]
+    _HEALTH_CACHE["checked_at"] = time.monotonic()
+    return res["ok"]
 
 
 class PrimaryReplicaRouter:

@@ -4,6 +4,8 @@ import uuid
 import threading
 from collections import deque
 
+from .cache import is_redis_reachable, mark_redis_down
+
 # Fallback en memoria por proceso si Redis no está disponible (ej. tests locales)
 _LOCAL_LOCK = threading.Lock()
 _LOCAL_LATENCIES = deque(maxlen=100)
@@ -15,6 +17,8 @@ _WINDOW_SECONDS = 10
 
 
 def _get_redis_client():
+    if not is_redis_reachable():
+        return None
     redis_host = os.environ.get('REDIS_HOST', '').strip()
     if not redis_host:
         return None
@@ -29,6 +33,7 @@ def _get_redis_client():
             decode_responses=True,
         )
     except Exception:
+        mark_redis_down()
         return None
 
 

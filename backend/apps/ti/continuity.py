@@ -19,6 +19,7 @@ from django.db import connections, transaction
 from django.utils import timezone
 
 from config.db_router import is_master_available
+from apps.common.cache import is_redis_reachable
 from .models import (
     ContinuityBackupRecord,
     CriticalServiceConfig,
@@ -425,6 +426,17 @@ def _probe_redis_real() -> dict:
             'detalle': 'Variable REDIS_HOST no definida.',
         }
 
+    if not is_redis_reachable(force=True):
+        return {
+            'nombre': f'Redis Cache ({redis_host}:{redis_port})',
+            'configurado': True,
+            'online': False,
+            'latencia_ms': None,
+            'aof_enabled': False,
+            'persistencia': 'Sin conexión (Fallback LocMemCache activo)',
+            'detalle': 'Redis no responde en puerto 6379 (fallback en memoria activo).',
+        }
+
     t0 = time.perf_counter()
     try:
         import redis
@@ -469,16 +481,20 @@ def get_cluster_ha_status() -> dict:
     master_lat_ms = None
     master_vendor = connections['default'].vendor
     master_detail = ''
-    try:
-        t0 = time.perf_counter()
-        with connections['default'].cursor() as cur:
-            cur.execute('SELECT 1')
-            cur.fetchone()
-        master_lat_ms = round((time.perf_counter() - t0) * 1000, 2)
-        master_ok = True
-        master_detail = f'SELECT 1 OK ({master_vendor})'
-    except Exception as exc:
-        master_detail = str(exc)
+    master_tcp_ok = is_master_available(force=True)
+    if master_tcp_ok:
+        try:
+            t0 = time.perf_counter()
+            with connections['default'].cursor() as cur:
+                cur.execute('SELECT 1')
+                cur.fetchone()
+            master_lat_ms = round((time.perf_counter() - t0) * 1000, 2)
+            master_ok = True
+            master_detail = f'SELECT 1 OK ({master_vendor})'
+        except Exception as exc:
+            master_detail = str(exc)
+    else:
+        master_detail = 'Nodo Master inaccesible por TCP (failover a réplica).'
 
     has_replica = 'replica' in settings.DATABASES
     replica_ok = False
@@ -525,7 +541,6 @@ def get_cluster_ha_status() -> dict:
 
     redis_info = _probe_redis_real()
     router_active = bool(getattr(settings, 'DATABASE_ROUTERS', []))
-    master_tcp_ok = is_master_available(force=True)
     failover_mode = has_replica and (not master_tcp_ok) and replica_ok
     replication_synced = (io_running == 'Yes' and sql_running == 'Yes')
 

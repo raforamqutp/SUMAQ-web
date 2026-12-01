@@ -10,12 +10,14 @@ from django.db import connection
 from django.utils import timezone
 from django.http import HttpResponse
 from .telemetry import get_http_telemetry_summary
+from .cache import is_redis_reachable, mark_redis_down
+from config.db_router import is_master_available
 
 
 def _probe_redis_stats():
     """Consulta PING e INFO stats/persistence reales en Redis si está configurado."""
     redis_host = os.environ.get('REDIS_HOST', '').strip()
-    if not redis_host:
+    if not redis_host or not is_redis_reachable(force=True):
         return {"up": 0, "hit_ratio": 0.0, "aof_enabled": 0}
     redis_port = int(os.environ.get('REDIS_PORT', '6379'))
     try:
@@ -75,14 +77,17 @@ class PrometheusMetricsView(APIView):
     def get(self, request):
         db_up = 1
         db_latency_ms = 0.0
-        try:
-            start = time.perf_counter()
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT 1")
-                cursor.fetchone()
-            db_latency_ms = round((time.perf_counter() - start) * 1000, 2)
-        except Exception:
+        if not is_master_available(force=True):
             db_up = 0
+        else:
+            try:
+                start = time.perf_counter()
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1")
+                    cursor.fetchone()
+                db_latency_ms = round((time.perf_counter() - start) * 1000, 2)
+            except Exception:
+                db_up = 0
 
         cpu_pct = round(psutil.cpu_percent(interval=0.1), 2)
         ram_pct = round(psutil.virtual_memory().percent, 2)
