@@ -182,29 +182,50 @@ def _parse_jira_datetime(iso_str: str):
         return timezone.now()
 
 
-def _infer_ticket_fields_from_jira(fields: dict, summary: str) -> dict:
+def _infer_ticket_fields_from_jira(fields: dict, summary: str, description: str = '') -> dict:
     """
-    Deriva tipo, prioridad, prefijo y módulo por reglas limpias a partir de los campos reales de Jira,
-    sin mapas históricos hardcodeados.
+    Deriva tipo, prioridad, módulo técnico y área CAB mediante reglas determinísticas
+    a partir de los campos reales de Jira (summary, description, components, labels, priority).
     """
     issuetype_name = ((fields.get('issuetype') or {}).get('name') or '').lower()
     priority_name = ((fields.get('priority') or {}).get('name') or '').lower()
     labels = [str(l).lower() for l in (fields.get('labels') or [])]
+    text_all = f"{summary} {description} {' '.join(labels)}".lower()
     summary_low = summary.lower()
 
-    if any(k in summary_low or k in labels for k in ('rfc', 'cambio', 'cab', 'migraci')):
+    if any(k in summary_low or k in labels for k in ('rfc', 'cambio', 'cab', 'migraci', '[infraestructura]', '[aplicaciones]', '[documentacion]', '[calendario]')):
         tipo = Ticket.Tipo.SOLICITUD_CAMBIO
         prefix = 'RFC'
-    elif issuetype_name in ('bug', 'incident', 'incidente') or any(k in summary_low for k in ('error', 'falla', 'caída', 'incidente', '502', 'timeout')):
+    elif issuetype_name in ('bug', 'incident', 'incidente') or any(k in summary_low for k in ('error', 'falla', 'caída', 'incidente', '502', 'timeout', 'fallo de conexion', 'no tengo servicio')):
         tipo = Ticket.Tipo.INCIDENCIA
         prefix = 'INC'
-    elif any(k in summary_low for k in ('acceso', 'usuario', 'rol', 'permiso')):
+    elif any(k in summary_low for k in ('acceso', 'usuario', 'rol', 'permiso', 'alta de usuario', 'bloqueo')):
         tipo = Ticket.Tipo.SOLICITUD_ACCESO
         prefix = 'ACC'
     else:
         tipo = Ticket.Tipo.SOLICITUD_SERVICIO
         prefix = 'REQ'
 
+    # Clasificación de subsistema técnico (módulo) si Jira no trae Component explícito
+    components = [c.get('name', '') for c in (fields.get('components') or []) if isinstance(c, dict) and c.get('name')]
+    if components:
+        modulo = components[0]
+    elif any(k in text_all for k in ('mysql', 'replicaci', 'master', 'slave', 'backup', 'restore', 'sql', 'base de datos', 'datos', 'idempotencia')):
+        modulo = 'Base de Datos & MySQL'
+    elif any(k in text_all for k in ('docker', 'switch', 'router', 'vlan', 'red', 'conexi', 'contingencia', 'offline', 'servidor', 'infraestructura', 'no tengo servicio')):
+        modulo = 'Infraestructura & Redes'
+    elif any(k in text_all for k in ('boleta', 'pos', 'pago', 'cobrar', 'niubiz', 'pasarela', 'stock', 'reporte', 'finanzas')):
+        modulo = 'Caja POS & Finanzas'
+    elif any(k in text_all for k in ('bloqueo', 'rate limiting', 'contraseña', 'acceso', 'usuario', 'terapeuta', 'permiso', 'autenticaci', 'seguridad', 'auto-logout')):
+        modulo = 'Seguridad & Accesos'
+    elif any(k in text_all for k in ('horario', 'cita', 'agenda', 'servicio', 'lenta', 'reserva')):
+        modulo = 'Agenda & Citas Web'
+    elif any(k in text_all for k in ('riesgos', 'documentaci', 'manual', 'topología', 'calendario', 'change freeze', 'evidencia', 'itil')):
+        modulo = 'Gobernanza & Documentación ITIL'
+    else:
+        modulo = 'Mesa de Ayuda & Operaciones'
+
+    # Clasificación de prioridad real cuando Jira deja Medium por defecto
     if priority_name in ('highest', 'critical', 'crítica'):
         prioridad = Ticket.Prioridad.P1_CRITICA
     elif priority_name in ('high', 'alta'):
@@ -212,10 +233,26 @@ def _infer_ticket_fields_from_jira(fields: dict, summary: str) -> dict:
     elif priority_name in ('low', 'lowest', 'baja'):
         prioridad = Ticket.Prioridad.P4_BAJA
     else:
-        prioridad = Ticket.Prioridad.P3_MEDIA
+        if any(k in text_all for k in ('no tengo servicio', 'fallo de conexion', 'caída', 'bloqueo', 'replicación', 'replicaci', 'pasarela', 'switch', 'backup')):
+            prioridad = Ticket.Prioridad.P1_CRITICA
+        elif any(k in text_all for k in ('error', 'lenta', 'router', 'pago', 'stock', 'rate limiting', 'datos', 'acceso', '[infraestructura]', '[aplicaciones]')):
+            prioridad = Ticket.Prioridad.P2_ALTA
+        elif any(k in text_all for k in ('informacion', 'ayuda', 'documentaci', 'evidencia')):
+            prioridad = Ticket.Prioridad.P4_BAJA
+        else:
+            prioridad = Ticket.Prioridad.P3_MEDIA
 
-    components = [c.get('name', '') for c in (fields.get('components') or []) if isinstance(c, dict) and c.get('name')]
-    modulo = components[0] if components else 'General'
+    # Área de Cambio CAB para RFCs
+    area_cambio = None
+    if tipo == Ticket.Tipo.SOLICITUD_CAMBIO:
+        if '[calendario]' in summary_low or 'freeze' in text_all or 'ventana' in text_all:
+            area_cambio = Ticket.AreaCambio.CALENDARIO
+        elif '[documentacion]' in summary_low or 'manual' in text_all or 'topología' in text_all or 'documentaci' in text_all:
+            area_cambio = Ticket.AreaCambio.DOCUMENTACION
+        elif '[aplicaciones]' in summary_low or any(k in text_all for k in ('pasarela', 'niubiz', 'pago', 'datos', 'usuario', 'mysql', 'aplicacion')):
+            area_cambio = Ticket.AreaCambio.APLICACIONES
+        else:
+            area_cambio = Ticket.AreaCambio.INFRAESTRUCTURA
 
     status_cat = (((fields.get('status') or {}).get('statusCategory') or {}).get('key') or '').lower()
     if status_cat == 'done':
@@ -230,6 +267,7 @@ def _infer_ticket_fields_from_jira(fields: dict, summary: str) -> dict:
         'prefix': prefix,
         'prioridad': prioridad,
         'modulo': modulo,
+        'area_cambio': area_cambio,
         'estado': estado,
     }
 
@@ -281,13 +319,11 @@ def _auto_sync_from_jira(force: bool = False) -> dict:
             continue
         fields = issue.get('fields') or {}
         raw_summary = (fields.get('summary') or '').strip() or j_key
-        inferred = _infer_ticket_fields_from_jira(fields, raw_summary)
-
-        # Si el asunto ya incluye un código como [INC-2026-0001], respetarlo
         code_match = re.search(r'\[((?:INC|RFC|REQ|ACC)-\d{4}-\d+)\]', raw_summary)
         extracted_code = code_match.group(1) if code_match else ''
         clean_summary = re.sub(r'^\[(?:INC|RFC|REQ|ACC)-\d{4}-\d+\]\s*', '', raw_summary).strip() or raw_summary
         desc_text = _extract_adf_text(fields.get('description')) or clean_summary
+        inferred = _infer_ticket_fields_from_jira(fields, raw_summary, desc_text)
         created_dt = _parse_jira_datetime(fields.get('created'))
         resolved_dt = _parse_jira_datetime(fields.get('resolutiondate')) if fields.get('resolutiondate') else None
 
@@ -310,6 +346,15 @@ def _auto_sync_from_jira(force: bool = False) -> dict:
             if existing.jira_url != j_url:
                 existing.jira_url = j_url
                 changed = True
+            if existing.modulo in ('', 'General') and inferred['modulo'] != 'General':
+                existing.modulo = inferred['modulo']
+                changed = True
+            if existing.prioridad == Ticket.Prioridad.P3_MEDIA and inferred['prioridad'] != Ticket.Prioridad.P3_MEDIA:
+                existing.prioridad = inferred['prioridad']
+                changed = True
+            if not existing.area_cambio and inferred['area_cambio']:
+                existing.area_cambio = inferred['area_cambio']
+                changed = True
             if asignado_a and not existing.asignado_a:
                 existing.asignado_a = asignado_a
                 changed = True
@@ -328,6 +373,7 @@ def _auto_sync_from_jira(force: bool = False) -> dict:
                 tipo=inferred['tipo'],
                 prioridad=inferred['prioridad'],
                 modulo=inferred['modulo'],
+                area_cambio=inferred['area_cambio'],
                 asunto=clean_summary[:255],
                 descripcion=desc_text,
                 solicitante_nombre=solicitante_nombre,
@@ -729,16 +775,26 @@ class TicketViewSet(viewsets.ModelViewSet):
                 tickets_mod = incidencias_qs.filter(modulo=mod_name)
                 tickets_rel = list(tickets_mod.values_list('codigo', flat=True)[:6])
                 kdb_code = tickets_mod.exclude(kdb_codigo='').values_list('kdb_codigo', flat=True).first() or ''
+                first_kw = mod_name.split('&')[0].strip().split()[0] if mod_name else ''
                 kdb_obj = (
                     (KdbArticle.objects.filter(codigo=kdb_code).first() if kdb_code else None)
                     or KdbArticle.objects.filter(modulo__icontains=mod_name, activo=True).first()
+                    or (KdbArticle.objects.filter(modulo__icontains=first_kw, activo=True).first() if first_kw else None)
                 )
-                rfc_rel = Ticket.objects.filter(tipo=Ticket.Tipo.SOLICITUD_CAMBIO, modulo__icontains=mod_name).order_by('-created_at').first()
+                rfc_rel = (
+                    Ticket.objects.filter(tipo=Ticket.Tipo.SOLICITUD_CAMBIO, modulo__icontains=mod_name).order_by('-created_at').first()
+                    or (Ticket.objects.filter(tipo=Ticket.Tipo.SOLICITUD_CAMBIO, modulo__icontains=first_kw).order_by('-created_at').first() if first_kw else None)
+                )
+                fallback_rca = (
+                    f"Se detectaron {row['count']} requerimientos/incidentes recurrentes en '{mod_name}' "
+                    f"({', '.join(tickets_rel[:3])}). Se requiere correlación en base de conocimiento KEDB y revisión preventiva."
+                )
+                fallback_sol = "Ejecutar protocolo operativo del subsistema y documentar solución permanente en el catálogo KDB."
                 problemas_detectados.append({
                     'modulo': mod_name,
                     'incidencias_count': row['count'],
-                    'sugerencia_itil': kdb_obj.causa_raiz if kdb_obj else '',
-                    'solucion_kedb': kdb_obj.solucion_workaround if kdb_obj else '',
+                    'sugerencia_itil': kdb_obj.causa_raiz if kdb_obj else fallback_rca,
+                    'solucion_kedb': kdb_obj.solucion_workaround if kdb_obj else fallback_sol,
                     'kdb_codigo': kdb_obj.codigo if kdb_obj else kdb_code,
                     'kdb_titulo': kdb_obj.titulo if kdb_obj else '',
                     'rfc_codigo': rfc_rel.codigo if rfc_rel else '',

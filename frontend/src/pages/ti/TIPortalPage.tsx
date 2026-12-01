@@ -1944,7 +1944,7 @@ export const TIPortalPage: React.FC = () => {
                             Hipótesis y Diagnóstico de Causa Raíz (RCA):
                           </p>
                           <p className="text-stone-700 leading-relaxed font-normal">
-                            {prob.sugerencia_itil}
+                            {prob.sugerencia_itil || 'Diagnóstico de causa raíz pendiente de registro en KEDB.'}
                           </p>
                         </div>
 
@@ -1954,7 +1954,7 @@ export const TIPortalPage: React.FC = () => {
                             Solución Workaround Registrada ({prob.kdb_codigo || 'KEDB'}):
                           </p>
                           <p className="text-stone-700 leading-relaxed font-normal whitespace-pre-line">
-                            {prob.solucion_kedb || 'Aplicar procedimiento estándar del catálogo KDB y aislamiento de carga en réplica MySQL Slave (3309).'}
+                            {prob.solucion_kedb || 'Sin workaround registrado en catálogo KDB para este módulo.'}
                           </p>
                         </div>
                       </div>
