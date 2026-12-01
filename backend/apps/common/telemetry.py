@@ -1,5 +1,6 @@
 import os
 import time
+import uuid
 import threading
 from collections import deque
 
@@ -9,7 +10,7 @@ _LOCAL_LATENCIES = deque(maxlen=100)
 _LOCAL_TIMESTAMPS = deque(maxlen=2000)
 
 _REDIS_LATENCIES_KEY = 'sumaq:telemetry:latencies_ms'
-_REDIS_BUCKET_PREFIX = 'sumaq:telemetry:rps:'
+_REDIS_ZSET_KEY = 'sumaq:telemetry:req_zset'
 _WINDOW_SECONDS = 10
 
 
@@ -32,8 +33,9 @@ def _get_redis_client():
 
 
 def record_http_metric(duration_ms: float) -> None:
-    """Registra latencia real (ms) y marca temporal de petición HTTP."""
-    now_sec = int(time.time())
+    """Registra latencia real (ms) y marca temporal de petición HTTP usando ZSET (sin generar misses)."""
+    now_ms = time.time() * 1000.0
+    cutoff_ms = now_ms - (_WINDOW_SECONDS * 1000.0)
     dur = round(max(0.01, float(duration_ms)), 2)
 
     with _LOCAL_LOCK:
@@ -49,9 +51,10 @@ def record_http_metric(duration_ms: float) -> None:
         pipe.lpush(_REDIS_LATENCIES_KEY, str(dur))
         pipe.ltrim(_REDIS_LATENCIES_KEY, 0, 99)
         pipe.expire(_REDIS_LATENCIES_KEY, 3600)
-        bucket_key = f'{_REDIS_BUCKET_PREFIX}{now_sec}'
-        pipe.incr(bucket_key, 1)
-        pipe.expire(bucket_key, _WINDOW_SECONDS + 5)
+        member = f'{int(now_ms)}:{uuid.uuid4().hex[:8]}'
+        pipe.zadd(_REDIS_ZSET_KEY, {member: now_ms})
+        pipe.zremrangebyscore(_REDIS_ZSET_KEY, '-inf', cutoff_ms)
+        pipe.expire(_REDIS_ZSET_KEY, 3600)
         pipe.execute()
     except Exception:
         pass
@@ -68,12 +71,13 @@ def get_http_telemetry_summary() -> dict:
     client = _get_redis_client()
     if client:
         try:
-            now_sec = int(time.time())
+            now_ms = time.time() * 1000.0
+            cutoff_ms = now_ms - (_WINDOW_SECONDS * 1000.0)
             pipe = client.pipeline(transaction=False)
             pipe.lrange(_REDIS_LATENCIES_KEY, 0, 99)
-            bucket_keys = [f'{_REDIS_BUCKET_PREFIX}{now_sec - offset}' for offset in range(_WINDOW_SECONDS)]
-            pipe.mget(bucket_keys)
-            raw_lats, raw_counts = pipe.execute()
+            pipe.zremrangebyscore(_REDIS_ZSET_KEY, '-inf', cutoff_ms)
+            pipe.zcard(_REDIS_ZSET_KEY)
+            raw_lats, _, active_count = pipe.execute()
 
             if raw_lats:
                 for val in raw_lats:
@@ -82,9 +86,7 @@ def get_http_telemetry_summary() -> dict:
                     except (TypeError, ValueError):
                         pass
 
-            if raw_counts:
-                total_reqs = sum(int(c) for c in raw_counts if c is not None)
-                rps = round(total_reqs / float(_WINDOW_SECONDS), 2)
+            rps = round(float(active_count or 0) / float(_WINDOW_SECONDS), 2)
         except Exception:
             latencies = []
 
