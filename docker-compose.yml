@@ -24,7 +24,7 @@ services:
       - ./database/03_sumaq_spa_full_dump.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
       - ./database/init_master_repl.sql:/docker-entrypoint-initdb.d/02_repl.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --protocol=tcp -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 5s
       retries: 15
@@ -59,7 +59,7 @@ services:
       mysql-master:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --protocol=tcp -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 5s
       retries: 15
@@ -87,6 +87,9 @@ services:
       - -c
       - |
         set -e
+        echo "[repl-init] Esperando TCP en mysql-master y mysql-slave..."
+        until mysqladmin ping -h mysql-master -u root -p"$$MYSQL_ROOT_PASSWORD" --silent; do sleep 2; done
+        until mysqladmin ping -h mysql-slave -u root -p"$$MYSQL_ROOT_PASSWORD" --silent; do sleep 2; done
         echo "[repl-init] Verificando estado actual de replicación en mysql-slave..."
         IO_RUN=$$(mysql -h mysql-slave -u root -p"$$MYSQL_ROOT_PASSWORD" -e "SHOW REPLICA STATUS\G" | awk -F': ' '/Replica_IO_Running:/ {print $$2}' | tr -d '[:space:]')
         SQL_RUN=$$(mysql -h mysql-slave -u root -p"$$MYSQL_ROOT_PASSWORD" -e "SHOW REPLICA STATUS\G" | awk -F': ' '/Replica_SQL_Running:/ {print $$2}' | tr -d '[:space:]')
@@ -189,6 +192,8 @@ services:
     depends_on:
       mysql-master:
         condition: service_healthy
+      mysql-repl-init:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     healthcheck:
@@ -264,7 +269,7 @@ services:
     restart: always
     ports:
       - "80:80"
-      - "5173:80"
+      # - "5173:80"
     volumes:
       - backend_static:/var/www/static:ro
       - backend_media:/var/www/media:ro

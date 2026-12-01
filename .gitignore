@@ -34,6 +34,7 @@ Thumbs.db
 *.backup
 admin_tools/backups/*.sql
 backend/admin_tools/backups/*.sql
+database/backups/
 !admin_tools/backups/.gitkeep
 !backend/admin_tools/backups/.gitkeep
 

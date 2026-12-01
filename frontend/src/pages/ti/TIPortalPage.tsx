@@ -394,6 +394,7 @@ export const TIPortalPage: React.FC = () => {
       }
     };
     window.addEventListener('sumaq_tickets_updated', handleUpdate);
+    window.addEventListener('sumaq_offline_synced', handleUpdate);
     // Sincronización automática periódica en segundo plano (sin botón manual)
     const intervalId = window.setInterval(() => {
       if (!isUpdatingRef.current) {
@@ -402,6 +403,7 @@ export const TIPortalPage: React.FC = () => {
     }, 30000);
     return () => {
       window.removeEventListener('sumaq_tickets_updated', handleUpdate);
+      window.removeEventListener('sumaq_offline_synced', handleUpdate);
       window.clearInterval(intervalId);
     };
   }, []);
@@ -1406,7 +1408,13 @@ export const TIPortalPage: React.FC = () => {
                       ? `${computedMetrics.sla_cumplimiento_porcentaje}%`
                       : '—'}
                   </div>
-                  <p className="text-[11px] text-stone-500 mt-0.5">0 fallas de SLA</p>
+                  <p className="text-[11px] text-stone-500 mt-0.5">
+                    {(() => {
+                      const conSla = tickets.filter(t => t.fechaResolucion && t.slaFechaLimite);
+                      const fallas = conSla.filter(t => new Date(t.fechaResolucion!).getTime() > new Date(t.slaFechaLimite!).getTime()).length;
+                      return `${fallas} ${fallas === 1 ? 'falla de SLA' : 'fallas de SLA'}`;
+                    })()}
+                  </p>
                 </div>
                 <div className="mt-2 text-[10px] text-emerald-800 font-semibold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100 inline-block w-fit">
                   Ventana N1/N2
@@ -1425,7 +1433,13 @@ export const TIPortalPage: React.FC = () => {
                   <div className="text-2xl sm:text-3xl font-serif font-bold text-purple-900 tracking-tight">
                     {computedMetrics.rfcs_aprobados} / {computedMetrics.total_rfcs}
                   </div>
-                  <p className="text-[11px] text-stone-500 mt-0.5">100% con rollback</p>
+                  <p className="text-[11px] text-stone-500 mt-0.5">
+                    {(() => {
+                      if (changeRfcs.length === 0) return 'Sin RFCs registrados';
+                      const conRollback = changeRfcs.filter(r => (r.planRollback || '').trim().length > 0).length;
+                      return `${Math.round((conRollback / changeRfcs.length) * 100)}% con rollback`;
+                    })()}
+                  </p>
                 </div>
                 <div className="mt-2 text-[10px] text-purple-700 font-semibold bg-purple-50 px-2 py-0.5 rounded border border-purple-100 inline-block w-fit">
                   Comité Dictaminado
@@ -1441,12 +1455,22 @@ export const TIPortalPage: React.FC = () => {
                   </div>
                 </div>
                 <div className="mt-2.5">
-                  <div className="text-sm font-mono font-bold text-indigo-900 truncate" title={computedMetrics.ultimo_cambio_por_area.APLICACIONES?.codigo || 'RFC-2026-0042'}>
-                    {computedMetrics.ultimo_cambio_por_area.APLICACIONES?.codigo || 'RFC-2026-0042'}
-                  </div>
-                  <p className="text-[11px] text-stone-600 font-medium truncate mt-0.5" title={computedMetrics.ultimo_cambio_por_area.APLICACIONES?.asunto || 'Réplica MySQL 3309'}>
-                    {computedMetrics.ultimo_cambio_por_area.APLICACIONES?.asunto || 'Réplica MySQL 3309'}
-                  </p>
+                  {(() => {
+                    const ult = computedMetrics.ultimo_cambio_por_area.APLICACIONES || (changeRfcs[0] ? {
+                      codigo: changeRfcs[0].id,
+                      asunto: changeRfcs[0].asunto
+                    } : null);
+                    return (
+                      <>
+                        <div className="text-sm font-mono font-bold text-indigo-900 truncate" title={ult?.codigo || 'Sin RFC reciente'}>
+                          {ult?.codigo || 'Sin RFC reciente'}
+                        </div>
+                        <p className="text-[11px] text-stone-600 font-medium truncate mt-0.5" title={ult?.asunto || 'Sin cambios registrados'}>
+                          {ult?.asunto || 'Sin cambios registrados'}
+                        </p>
+                      </>
+                    );
+                  })()}
                 </div>
                 <div className="mt-2 text-[10px] text-indigo-700 font-semibold bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100 inline-block w-fit">
                   Pase a Producción
@@ -1970,12 +1994,12 @@ export const TIPortalPage: React.FC = () => {
                           <button
                             onClick={() => {
                               setActiveViewMode('CONTROL_CAMBIOS');
-                              setSearchTerm(prob.rfc_codigo || 'RFC-2026-0042');
+                              setSearchTerm(prob.rfc_codigo || prob.modulo || '');
                             }}
                             className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
                           >
                             <GitPullRequest className="w-3.5 h-3.5 text-purple-400" />
-                            <span>Ver RFC ({prob.rfc_codigo || 'RFC-2026-0042'})</span>
+                            <span>{prob.rfc_codigo ? `Ver RFC (${prob.rfc_codigo})` : 'Ver Cambios CAB'}</span>
                           </button>
                         </div>
                       </div>

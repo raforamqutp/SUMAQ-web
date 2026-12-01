@@ -96,10 +96,11 @@ apiClient.interceptors.response.use(
 );
 
 export async function flushOfflineOutbox(): Promise<{ synced: number; remaining: number }> {
-  return OfflineQueue.flush(async (item: OfflineOutboxItem) => {
+  const result = await OfflineQueue.flush(async (item: OfflineOutboxItem) => {
+    const cleanUrl = item.url.startsWith('/api/') ? item.url.slice(4) : item.url;
     const res = await apiClient.request({
       method: item.method as any,
-      url: item.url,
+      url: cleanUrl,
       data: item.data,
       headers: {
         'X-Idempotency-Key': item.idempotencyKey,
@@ -108,6 +109,11 @@ export async function flushOfflineOutbox(): Promise<{ synced: number; remaining:
     });
     return res.status >= 200 && res.status < 300;
   });
+
+  if (result.synced > 0) {
+    window.dispatchEvent(new Event('sumaq_offline_synced'));
+  }
+  return result;
 }
 
 // Descarga de PDF con fallback a nueva pestaña si falla el blob
