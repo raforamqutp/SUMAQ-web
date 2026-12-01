@@ -169,9 +169,13 @@ REDIS_PORT = os.getenv('REDIS_PORT', '6379')
 if REDIS_HOST:
     CACHES = {
         'default': {
-            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'BACKEND': 'apps.common.cache.ResilientRedisCache',
             'LOCATION': f'redis://{REDIS_HOST}:{REDIS_PORT}',
             'TIMEOUT': 300,
+            'OPTIONS': {
+                'socket_connect_timeout': 0.5,
+                'socket_timeout': 0.5,
+            },
         }
     }
 else:

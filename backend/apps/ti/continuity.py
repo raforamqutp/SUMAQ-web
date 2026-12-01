@@ -667,13 +667,24 @@ def _probe_single_service(svc: CriticalServiceConfig, cluster: dict) -> ServiceH
             except Exception as exc:
                 detalle = f"Sin respuesta en {url}: {exc}"
 
-    return ServiceHealthCheck.objects.create(
-        servicio=svc,
-        online=online,
-        estado_reportado=estado,
-        latencia_ms=lat_ms,
-        detalle=detalle[:255],
-    )
+    try:
+        return ServiceHealthCheck.objects.create(
+            servicio=svc,
+            online=online,
+            estado_reportado=estado,
+            latencia_ms=lat_ms,
+            detalle=detalle[:255],
+        )
+    except Exception:
+        # Si Master está caído (modo failover solo-lectura en Réplica), devolver objeto en memoria sin caer en 500
+        return ServiceHealthCheck(
+            servicio=svc,
+            online=online,
+            estado_reportado=estado,
+            latencia_ms=lat_ms,
+            detalle=detalle[:255],
+            checked_at=timezone.now(),
+        )
 
 
 def probe_all_critical_services(cluster: dict | None = None) -> list[dict]:

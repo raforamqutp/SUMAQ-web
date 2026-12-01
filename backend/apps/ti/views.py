@@ -22,6 +22,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.common.permissions import IsTIOrAdminUserRole
+from config.db_router import is_master_available
 from .continuity import (
     _probe_redis_real,
     get_continuity_overview,
@@ -279,6 +280,9 @@ def _auto_sync_from_jira(force: bool = False) -> dict:
     """
     if _is_running_pytest():
         return {'synced': 0, 'skipped': 'pytest'}
+
+    if not is_master_available():
+        return {'synced': 0, 'skipped': 'master_down'}
 
     jcfg = _get_jira_config()
     if not jcfg['configured']:
